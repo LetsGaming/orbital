@@ -63,9 +63,9 @@ export default defineComponent({
       hwData: {} as Record<string, HardwareInfo>,
       loading: {} as Record<string, boolean>,
       // Track in-flight fetches per instance to prevent concurrent races
-      _inFlight: {} as Record<string, boolean>,
+      inFlight: {} as Record<string, boolean>,
       refreshHandle: null as ReturnType<typeof setInterval> | null,
-      _started: false,
+      started: false,
       refreshOutline,
       hardwareChipOutline,
     };
@@ -94,8 +94,8 @@ export default defineComponent({
 
   methods: {
     _startIfNeeded() {
-      if (this._started) return;
-      this._started = true;
+      if (this.started) return;
+      this.started = true;
       void this.refreshAll();
       this.refreshHandle = setInterval(
         () => void this.refreshAll(),
@@ -108,7 +108,7 @@ export default defineComponent({
         clearInterval(this.refreshHandle);
         this.refreshHandle = null;
       }
-      this._started = false;
+      this.started = false;
     },
 
     async fetchHardware(
@@ -116,8 +116,8 @@ export default defineComponent({
     ) {
       // Drop concurrent fetches for the same instance — the in-flight one
       // will write the result when it lands.
-      if (this._inFlight[inst.id]) return;
-      this._inFlight = { ...this._inFlight, [inst.id]: true };
+      if (this.inFlight[inst.id]) return;
+      this.inFlight = { ...this.inFlight, [inst.id]: true };
 
       // Only show the loading skeleton when we have no data yet.
       // When we already have stale data, keep it visible to avoid flicker.
@@ -164,7 +164,7 @@ export default defineComponent({
           };
         }
       } finally {
-        this._inFlight = { ...this._inFlight, [inst.id]: false };
+        this.inFlight = { ...this.inFlight, [inst.id]: false };
         this.loading = { ...this.loading, [inst.id]: false };
       }
     },
