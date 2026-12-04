@@ -470,7 +470,8 @@ export default defineComponent({
     switchTab(key: string): void {
       this.activeTab = key;
       this.domainSearch = "";
-      key === "adlists" ? void this.loadAdlists() : void this.loadDomainList();
+      if (key === "adlists") void this.loadAdlists();
+      else void this.loadDomainList();
     },
 
     async loadAdlists(): Promise<void> {

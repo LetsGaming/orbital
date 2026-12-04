@@ -302,7 +302,7 @@ export default defineComponent({
           title: s.title,
           html: loadSection(s.file),
         }));
-      } catch (e) {
+      } catch {
         this.error = "Failed to load documentation.";
       } finally {
         this.loading = false;

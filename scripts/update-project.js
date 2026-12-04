@@ -118,7 +118,7 @@ function getVulnerabilities(cwd, manager) {
     }
 
     return empty;
-  } catch (e) {
+  } catch {
     return empty;
   }
 }
@@ -161,7 +161,7 @@ function runSync(command, cwd) {
       env: { ...process.env, FORCE_COLOR: "true" },
     });
     return true;
-  } catch (err) {
+  } catch {
     return false;
   }
 }
@@ -171,14 +171,14 @@ function killTree(child) {
   if (process.platform === "win32") {
     try {
       execSync(`taskkill /pid ${child.pid} /T /F`, { stdio: "ignore" });
-    } catch (e) {}
+    } catch {}
   } else {
     try {
       process.kill(-child.pid, "SIGKILL");
-    } catch (e) {
+    } catch {
       try {
         child.kill("SIGKILL");
-      } catch (err) {}
+      } catch {}
     }
   }
 }

@@ -434,7 +434,8 @@ export default defineComponent({
 
     toggleLive(): void {
       this.isLive = !this.isLive;
-      this.isLive ? this.startLive() : this.stopLive();
+      if (this.isLive) this.startLive();
+      else this.stopLive();
     },
 
     // ── Domain actions ───────────────────────────────────────────────────────

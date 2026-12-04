@@ -299,11 +299,13 @@ export default defineComponent({
     async runQuickTest(inst: PiholeInstance) {
       this.notifications.info(`Testing ${inst.name}…`);
       const r = await PiholeApiService.testConnection(inst);
-      r.ok
-        ? this.notifications.success(
+      if (r.ok) {
+        this.notifications.success(
             `${inst.name}: Connected (${r.latencyMs}ms)`,
-          )
-        : this.notifications.error(`${inst.name}: ${r.message}`);
+          );
+      } else {
+        this.notifications.error(`${inst.name}: ${r.message}`);
+      }
     },
 
     exportConfig() {

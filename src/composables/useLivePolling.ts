@@ -30,7 +30,8 @@ export function useLivePolling(
 
   function toggle(): void {
     isLive.value = !isLive.value;
-    isLive.value ? start() : stop();
+    if (isLive.value) start();
+    else stop();
   }
 
   onBeforeUnmount(() => stop());
