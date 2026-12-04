@@ -16,30 +16,30 @@
     "lint:fix": "eslint . --ext .vue,.ts --fix"
   },
   "dependencies": {
-    "@ionic/vue": "^8.8.7",
-    "@ionic/vue-router": "^8.8.7",
-    "ionicons": "^8.0.13",
-    "vue": "^3.5.34",
-    "vue-router": "^5.0.7",
+    "@ionic/vue": "^8.8.21",
+    "@ionic/vue-router": "^8.8.21",
+    "axios": "^1.22.0",
+    "chart.js": "^4.6.2",
+    "date-fns": "^4.4.0",
+    "ionicons": "^8.1.1",
     "pinia": "^3.0.4",
-    "axios": "^1.16.1",
-    "chart.js": "^4.5.1",
-    "date-fns": "^4.2.1"
+    "vue": "^3.5.46",
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
-    "@vitejs/plugin-vue": "^6.0.7",
-    "@vitest/coverage-v8": "^4.1.7",
-    "@vue/test-utils": "^2.4.10",
-    "happy-dom": "^20.9.0",
+    "@typescript-eslint/eslint-plugin": "^8.74.0",
+    "@typescript-eslint/parser": "^8.74.0",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vitest/coverage-v8": "^4.1.12",
+    "@vue/test-utils": "^2.6.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-vue": "^10.13.0",
+    "happy-dom": "^21.0.4",
     "jsdom": "^29.1.1",
     "typescript": "^6.0.3",
-    "vue-tsc": "^3.3.1",
-    "vite": "^8.0.13",
-    "vitest": "^4.1.7",
-    "eslint": "^10.4.0",
-    "@typescript-eslint/eslint-plugin": "^8.59.4",
-    "@typescript-eslint/parser": "^8.59.4",
-    "eslint-plugin-vue": "^10.9.1",
-    "vue-eslint-parser": "^10.5.1"
+    "vite": "^8.4.1",
+    "vitest": "^4.1.12",
+    "vue-eslint-parser": "^10.5.1",
+    "vue-tsc": "^3.3.14"
   }
 }
