@@ -18,8 +18,7 @@
     "allowSyntheticDefaultImports": true,
     "esModuleInterop": true,
     "types": ["vitest/globals"],
-    "baseUrl": ".",
-    "paths": { "@/*": ["src/*"] }
+    "paths": { "@/*": ["./src/*"] }
   },
   "include": ["src/**/*.ts", "src/**/*.vue", "src/env.d.ts"],
   "exclude": ["node_modules"]
