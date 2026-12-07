@@ -1,6 +1,6 @@
 # Orbital: Pi-hole Manager
 
-A multi-instance Pi-hole dashboard built with **Ionic Vue 8**, **TypeScript**, **Pinia**, and **Vite**.
+A web dashboard for several Pi-hole v6 instances, built with Vue 3, Ionic, Pinia and Vite.
 
 ## Quick Start
 
@@ -8,51 +8,54 @@ A multi-instance Pi-hole dashboard built with **Ionic Vue 8**, **TypeScript**, *
 git clone https://github.com/LetsGaming/orbital.git
 cd orbital
 pnpm install
-pnpm dev             # → http://localhost:5173
+pnpm dev             # http://localhost:5173
 ```
 
-Then open **Settings**, add your first Pi-hole instance (URL + API token), and you're running.
+Open **Settings** and add your first Pi-hole (URL and web password).
 
 ## Features
 
-- **Manage unlimited instances** — switch between them in the sidebar
-- **Live query log** — filterable, pauseable, with one-click block/whitelist from entries
-- **Global blocking control** — enable/disable all instances at once with optional timer
-- **Block lists** — adlists, blacklist, whitelist, regex lists, gravity update
-- **Statistics** — 24h charts, top queried/blocked domains, top clients
-- **Hardware monitor** — CPU, RAM, disk, temperature (hidden in VMs), uptime, versions
-- **Settings** — add/edit/test instances, export/import config, adjustable poll intervals
-- **Persistent** — everything stored in `localStorage`, no server or account needed
+- Dashboard for all instances, with blocking control for one or all
+- Query log with filters, and block or allow from an entry
+- Adlists, exact and regex domain lists, gravity update
+- Sync between instances, with preview before apply
+- Statistics with a 24 hour chart, top domains and top clients
+- Hardware view: CPU, memory, temperature, uptime and versions
+- Config export and import
+
+There is no backend and no account. The browser calls each Pi-hole directly and stores your settings locally.
 
 ## Scripts
 
 | Command | Description |
 |---|---|
-| `npm run dev` | Start dev server |
-| `npm run build` | Type-check + production build |
-| `npm test` | Run 250 tests |
-| `npm run test:watch` | Tests in watch mode |
-| `npm run test:coverage` | Coverage report in `coverage/` |
-| `npm run typecheck` | TypeScript check only |
-| `npm run lint` | ESLint (warnings only) |
-| `npm run lint:fix` | ESLint with auto-fix |
+| `pnpm dev` | Development server on localhost |
+| `pnpm build` | Type check, then production build to `dist/` |
+| `pnpm preview` | Serve the build locally |
+| `pnpm test` | Run the tests |
+| `pnpm test:watch` | Tests in watch mode |
+| `pnpm test:coverage` | Coverage report in `coverage/` |
+| `pnpm typecheck` | Type check only |
+| `pnpm lint` | ESLint |
+| `pnpm lint:fix` | ESLint with fixes |
 
-## Pi-hole Requirements
+## Requirements
 
-- Pi-hole v5 or v6 running on your local network
-- API token: Pi-hole admin → Settings → API / Web Interface → Show API token
-- Browser must be able to reach the Pi-hole admin URL — see [CORS setup](./docs/cors-and-proxy.md)
+- Pi-hole v6. Pi-hole v5 is not supported.
+- The browser must reach each Pi-hole URL. See [Deployment](./docs/deployment.md).
 
 ## Documentation
 
 | Doc | Contents |
 |---|---|
-| [Architecture](./docs/architecture.md) | File structure, layers, data flow, how to add features |
-| [API Compatibility](./docs/api-compatibility.md) | v5/v6 support matrix, auth, hardware data availability |
-| [CORS & Proxy](./docs/cors-and-proxy.md) | Nginx, Caddy, Vite proxy, multi-instance setups |
-| [Testing](./docs/testing.md) | Test structure, patterns, writing new tests |
-| [Troubleshooting](./docs/troubleshooting.md) | Common problems and fixes |
+| [Getting Started](./docs/getting-started.md) | Setup, settings, export and import |
+| [Sync](./docs/sync.md) | Merge, overwrite, preview |
+| [Deployment](./docs/deployment.md) | Build, hosting, browser limits |
+| [API Compatibility](./docs/api-compatibility.md) | Endpoints and sessions |
+| [Architecture](./docs/architecture.md) | Files, state, storage |
+| [Testing](./docs/testing.md) | Tests |
+| [Troubleshooting](./docs/troubleshooting.md) | Common problems |
 
 ## License
 
-MIT
+[MIT](./LICENSE)

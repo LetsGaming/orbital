@@ -221,7 +221,7 @@ function inlineRender(text: string): string {
       .replace(/\*(.+?)\*/g, "<em>$1</em>")
       // Inline code
       .replace(/`([^`]+)`/g, "<code>$1</code>")
-      // Markdown links [text](url) — keep as plain text for in-app docs
+      // Markdown links [text](url): keep as plain text for in-app docs
       .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
   );
 }
@@ -238,17 +238,14 @@ const DOC_SECTIONS: Array<{ id: string; title: string; file: string }> = [
   { id: "dashboard", title: "Dashboard", file: "dashboard.md" },
   { id: "query-log", title: "Query Log", file: "query-log.md" },
   { id: "block-lists", title: "Block Lists", file: "block-lists.md" },
+  { id: "sync", title: "Sync", file: "sync.md" },
   { id: "statistics", title: "Statistics", file: "statistics.md" },
   { id: "hardware", title: "Hardware", file: "hardware.md" },
+  { id: "deployment", title: "Deployment", file: "deployment.md" },
   {
     id: "api-compatibility",
     title: "API Compatibility",
     file: "api-compatibility.md",
-  },
-  {
-    id: "cors-and-proxy",
-    title: "CORS & Dev Proxy",
-    file: "cors-and-proxy.md",
   },
   {
     id: "troubleshooting",
@@ -259,15 +256,15 @@ const DOC_SECTIONS: Array<{ id: string; title: string; file: string }> = [
 ];
 
 // Vite's import.meta.glob with ?raw gives us the file content as a string.
-// The path must be a string literal — no dynamic concatenation.
-const rawFiles = import.meta.glob("../docs/*.md", {
+// The paths must be string literals. Audit reports must not ship in the bundle.
+const rawFiles = import.meta.glob(["../../docs/*.md", "!../../docs/audit-*.md"], {
   query: "?raw",
   import: "default",
   eager: true,
 }) as Record<string, string>;
 
 function loadSection(file: string): string {
-  const key = `../docs/${file}`;
+  const key = `../../docs/${file}`;
   const raw = rawFiles[key];
   if (!raw)
     return `<p class="text-muted">Documentation file <code>${file}</code> not found.</p>`;

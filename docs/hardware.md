@@ -1,42 +1,27 @@
 # Hardware
 
-The Hardware page shows system metrics for each Pi-hole instance. All data comes directly from the Pi-hole API — no SSH or third-party tools required.
+The Hardware page shows system data for each instance. It reads the Pi-hole API only. It refreshes every 15 seconds.
 
-## Available Metrics
+## Metrics
 
-| Metric | v5 | v6 | Notes |
+| Metric | Note |
+|---|---|
+| CPU load | Percentage, with the core count |
+| CPU temperature | Shown only if Pi-hole reports a sensor value |
+| Memory usage | Percentage, used and total |
+| Uptime | |
+| Hostname | |
+| Versions | Pi-hole, FTL and web interface |
+| Domains blocked | |
+| Gravity updated | Date of the last gravity update |
+
+Disk usage and IP address are not shown.
+
+A value that Pi-hole does not report is hidden. VMs and containers often have no temperature sensor.
+
+## Colors
+
+| Value | Normal | Warning | Critical |
 |---|---|---|---|
-| CPU load | ✅ | ✅ | Percentage |
-| CPU temperature | ✅ partial | ✅ partial | Hidden on VMs / unsupported hardware |
-| Memory usage | ✅ | ✅ | Used / total |
-| Disk usage | ✅ | ✅ | Used / total |
-| System uptime | ✅ | ✅ | |
-| Hostname | ✅ | ✅ | |
-| IP address | ✅ | ✅ | |
-| Pi-hole version | ✅ | ✅ | |
-| FTL version | ✅ | ✅ | |
-| Web interface version | ✅ | ✅ | |
-| Gravity last updated | ✅ | ✅ | |
-| Domains in blocklist | ✅ | ✅ | |
-
-## Severity Colours
-
-Progress bars change colour based on utilisation:
-
-| Range | Colour | Meaning |
-|---|---|---|
-| 0 – 59% | Blue (accent) | Normal |
-| 60 – 79% | Amber | Warning |
-| 80%+ | Red | Critical |
-
-Temperature thresholds: normal below 60 °C, warning 60–75 °C, critical above 75 °C.
-
-## Limited Data
-
-Metrics unavailable on your hardware are silently hidden — they will not appear as errors or dashes. This is expected for:
-
-- **CPU temperature** — unavailable in VirtualBox, LXC containers, and most cloud VMs
-- **All metrics** — if FTL is not running (`pihole status` to verify)
-- **Older v5 installs** — the `api_FTL.php?getSysInfo` endpoint may not be present
-
-If the entire hardware card shows a warning, the instance is offline or the API endpoint is not available on that Pi-hole version.
+| CPU load and memory | below 70% | 70% to 89% | 90% and more |
+| CPU temperature | below 60 °C | 60 to 74 °C | 75 °C and more |

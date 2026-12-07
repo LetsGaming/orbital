@@ -1,37 +1,27 @@
 # Statistics
 
-The Statistics view shows charts and tables for DNS traffic. Select an instance from the dropdown in the page header, or choose **All Instances** to see aggregated data.
+Choose one instance or **All Instances** in the page header. All Instances is the default when you have more than one.
 
-## Overview Cards
-
-Six stat cards summarise the selected instance (or aggregate):
+## Cards
 
 | Card | Description |
 |---|---|
-| Queries Today | Total DNS queries in the past 24 hours |
-| Blocked Today | Queries matched by the blocklist |
-| Block Rate | Percentage of queries blocked |
-| Domains in Lists | Total number of blocked domains across all adlists |
-| Unique Clients | Distinct IP addresses seen |
-| Queries Cached | Queries answered from the DNS cache |
+| Queries Today | DNS queries in the Pi-hole summary |
+| Blocked Today | Blocked queries |
+| Block Rate | Percentage of blocked queries |
+| Domains Blocked | Domains on the blocklist (named **Domains in Lists** for all instances) |
+| Unique Clients | Active clients |
+| Queries Cached | Queries answered from the cache |
 
-## Queries Over Time Chart
+## Chart and Top Lists
 
-A 24-hour area chart showing total queries and blocked queries in 10-minute buckets. Hover over a point to see exact counts.
+The chart shows total and blocked queries over the last 24 hours. Below it are the top 10 queried domains, blocked domains and clients.
 
-## Top Domains
+The chart and the top lists load when the page opens and when you change the selection. The cards also follow the **Poll Interval**.
 
-Three ranked tables show the most active domains:
+## All Instances
 
-- **Top Queried** — domains your network accesses most
-- **Top Blocked** — domains Pi-hole blocks most often (good for spotting noisy trackers)
-- **Top Clients** — devices generating the most DNS traffic
-
-Each row shows a mini bar proportional to the top result.
-
-## All Instances Mode
-
-When **All Instances** is selected:
-- Stats cards show sums across all online instances
-- The chart merges over-time data, aligning on 10-minute buckets
-- Top domains and clients are fetched from each instance separately and merged
+- The cards are sums. A client or list domain that two instances know counts twice.
+- The chart adds the values of each time slot.
+- The top lists merge the top 10 of each instance, so the order can be approximate.
+- Offline instances are left out of the chart and the top lists. Their last known totals can remain in the cards.

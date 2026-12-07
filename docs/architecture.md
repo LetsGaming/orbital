@@ -1,166 +1,69 @@
 # Architecture
 
-## Overview
-
-Orbital is a **Vue 3 + Ionic + Pinia** single-page application for managing multiple Pi-hole instances from a unified dashboard. All communication happens directly between your browser and the Pi-hole — there is no backend server.
+Orbital is a Vue 3, Ionic and Pinia single-page app, built with Vite. It has no backend. The browser calls each Pi-hole directly.
 
 ## File Structure
 
 ```
+docs/                        Markdown files, shown on the Documentation page
 src/
-├── assets/
-│   └── global.css              # Design system: tokens, themes, utilities
-├── components/
-│   ├── dashboard/
-│   │   ├── DisableBlockingModal.vue
-│   │   └── InstanceCard.vue
-│   ├── blocklists/
-│   │   ├── AddDomainForm.vue
-│   │   ├── DomainListTable.vue
-│   │   └── InstanceTabBar.vue
-│   ├── hardware/
-│   │   └── HardwareCard.vue
-│   ├── statistics/
-│   │   ├── StatsOverviewCards.vue
-│   │   ├── StatsChart.vue
-│   │   └── TopDomainsCard.vue
-│   ├── ui/
-│   │   ├── EmptyState.vue
-│   │   ├── MetricGauge.vue
-│   │   ├── PageHeader.vue
-│   │   ├── StatCard.vue
-│   │   └── TopDomainsBar.vue
-│   └── ToastContainer.vue
-├── composables/
-│   ├── useAppSettings.ts       # Poll intervals, log limits (persisted)
-│   ├── useBlockingControl.ts   # Enable/disable with toast feedback
-│   ├── useClipboard.ts
-│   ├── useFormatting.ts        # fmt, fmtPct, date helpers
-│   └── useLivePolling.ts
-├── docs/                       # Markdown files rendered by DocsView
-│   ├── getting-started.md
-│   ├── dashboard.md
-│   ├── query-log.md
-│   ├── block-lists.md
-│   ├── statistics.md
-│   ├── hardware.md
-│   ├── api-compatibility.md
-│   ├── cors-and-proxy.md
-│   ├── troubleshooting.md
-│   └── architecture.md         ← this file
-├── router/index.ts
-├── services/
-│   ├── hardwareService.ts
-│   └── piholeApi.ts            # Pi-hole v5 + v6 API client
-├── stores/
-│   ├── instanceStore.ts        # Core store: CRUD, polling, status resilience
-│   └── notificationStore.ts
-├── tests/
-│   ├── components/
-│   ├── integration/
-│   ├── unit/
-│   └── setup.ts
-├── types/
-│   ├── api.ts
-│   ├── hardware.ts
-│   ├── index.ts
-│   └── instance.ts
-└── views/
-    ├── BlockListsView.vue
-    ├── DashboardView.vue
-    ├── DocsView.vue            # Loads & renders docs/*.md at runtime
-    ├── HardwareView.vue
-    ├── QueryLogView.vue
-    ├── SettingsView.vue
-    └── StatisticsView.vue
+  assets/global.css          Design tokens, themes, shared classes
+  components/                blocklists, dashboard, hardware, querylog,
+                             settings, statistics, ui, ToastContainer
+  composables/
+    useAppSettings.ts        App settings, stored and validated
+    useBlockingControl.ts    Blocking actions with result messages
+    useClipboard.ts
+    useFormatting.ts         Number and date formats, severity colors
+    useMultiSort.ts          Sorting with several levels
+  router/index.ts
+  services/
+    piholeApi.ts             Pi-hole v6 API client and sessions
+    syncService.ts           Sync plan and apply
+    configFile.ts            Checks an imported config
+    hardwareService.ts       Hardware data
+  stores/
+    instanceStore.ts         Instances, status, polling, blocking
+    notificationStore.ts
+  tests/                     components, integration, unit, setup.ts
+  types/
+  views/                     Dashboard, Statistics, QueryLog, BlockLists,
+                             Sync, Hardware, Settings, Docs
 ```
 
-## Component API Style
+## Components
 
-All components use the **Options API** (`defineComponent` with `data()`, `computed`, `methods`). This keeps component logic readable top-to-bottom and consistent across the codebase.
+Components use the Options API (`defineComponent`).
 
-Composables are called inside `data()` or `methods()` — never in `setup()` — to maintain a clear Options API boundary.
+## State
 
-## State Management — instanceStore
+`instanceStore` holds all instance data.
 
-`instanceStore` (Pinia) is the single source of truth for all Pi-hole instance data.
+- `App.vue` calls `_boot()` once. It loads the stored instances, refreshes them and starts polling.
+- Polling restarts when the poll interval changes.
+- Only one summary request per instance runs at a time.
+- While a blocking change is in flight, a poll does not overwrite the blocking status.
+- An instance is marked offline after two failed refreshes in a row.
 
-### Reactive-update pattern
+## Sync
 
-All per-instance maps (`summaryData`, `loading`, `errors`) are updated **immutably** using object spread:
+`planSync` only reads and returns the changes for each target. `applySync` writes a plan. `SyncView` reads a fresh plan before it applies and stops if it differs from the preview.
 
-```ts
-// ✅ Correct — triggers Vue reactivity
-this.summaryData = { ...this.summaryData, [id]: newSummary };
+## Storage
 
-// ❌ Wrong — Vue may miss the mutation
-this.summaryData[id] = newSummary;
-```
+| Key | Storage | Content |
+|---|---|---|
+| `orbital_instances` | `localStorage` | Instances with passwords |
+| `orbital_app_settings` | `localStorage` | App settings |
+| `orbital_theme` | `localStorage` | `dark` (default) or `light` |
+| `orbital_v6sid_` prefix | `sessionStorage` | Session IDs |
 
-### Status resilience
+## Documentation Page
 
-An instance is only marked `"offline"` after **2 consecutive** failed refreshes. A single transient error keeps the current status.
+`DocsView.vue` bundles `docs/*.md` at build time with `import.meta.glob`.
 
-```
-Fail 1  → keep current status, store error message
-Fail 2  → mark offline
-Success → mark online, reset fail counter
-```
+Files named `audit-*.md` are excluded.
 
-### Polling lifecycle
+A small built-in renderer converts the Markdown. It shows links as plain text.
 
-`startPolling()` / `stopPolling()` are called from `App.vue`. Guards prevent double-polling:
-
-```ts
-startPolling(): void {
-  if (this._pollHandle) return;
-  this._pollHandle = setInterval(() => void this.refreshAll(), intervalMs);
-}
-```
-
-## Design System
-
-All colours, spacing, radii and shadows are CSS custom properties in `global.css`. Two themes are supported:
-
-| Attribute | Theme |
-|---|---|
-| `[data-theme="dark"]` (default) | Dark mission-control |
-| `[data-theme="light"]` | Light / accessible |
-
-The active theme is toggled by setting `data-theme` on `<html>` and persisted to `localStorage` under the key `orbital_theme`.
-
-### Key design tokens
-
-| Token | Purpose |
-|---|---|
-| `--accent` | Brand colour (single token — change once to retheme) |
-| `--space-1` … `--space-6` | Spacing scale (4 px base) |
-| `--radius-sm` … `--radius-xl` | Border radius scale |
-| `--shadow-sm/md/lg` | Elevation shadows |
-| `--color-*` / `--color-*-subtle` / `--color-*-border` | Semantic colours with tinted variants |
-
-### StatCard
-
-`StatCard` renders a stat card with a **2 px top accent stripe**, a tinted icon chip, and a large monospaced number.
-
-```html
-<StatCard
-  label="Blocked Today"
-  value="1,234"
-  accent="red"
-  :icon="shieldOutline"
-  sub="last 24 h"
-/>
-```
-
-## Documentation System
-
-`DocsView.vue` loads Markdown files from `src/docs/` at runtime using Vite's `import.meta.glob` with `?raw` imports. A lightweight built-in renderer converts Markdown to HTML — no external dependency required.
-
-To add a new documentation page:
-1. Create a `.md` file in `src/docs/`
-2. Add an entry to the `sections` array in `DocsView.vue`
-
-```ts
-{ id: 'my-topic', title: 'My Topic', file: 'my-topic.md' }
-```
+To add a page, create the file in `docs/` and add it to `DOC_SECTIONS` in `DocsView.vue`.
