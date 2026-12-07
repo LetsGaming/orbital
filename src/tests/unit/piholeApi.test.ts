@@ -331,3 +331,39 @@ describe("errorMessage", () => {
   it("returns Unknown error as last resort", () =>
     expect(errorMessage(null)).toBe("Unknown error"));
 });
+
+describe("blocking answers", () => {
+  const page = "<html>Sign in</html>";
+
+  it.each([page, {}, { blocking: "unknown" }])(
+    "rejects %j for every blocking call",
+    async (answer) => {
+      mockCreate(
+        { "/api/stats/summary": SUMMARY, "/api/dns/blocking": answer },
+        answer,
+      );
+      for (const call of [
+        () => PiholeApiService.getStatus(inst),
+        () => PiholeApiService.getSummary(inst),
+        () => PiholeApiService.enableBlocking(inst),
+        () => PiholeApiService.disableBlocking(inst),
+      ]) {
+        await expect(call()).rejects.toThrow("Unexpected response");
+      }
+    },
+  );
+});
+
+describe("getList", () => {
+  it("keeps date_added", async () => {
+    mockCreate({
+      "/api/domains/deny/exact": {
+        domains: [
+          { id: 1, domain: "a.com", enabled: true, date_added: 1700000000 },
+        ],
+      },
+    });
+    const [entry] = await PiholeApiService.getList(inst, "black");
+    expect(entry.date_added).toBe(1700000000);
+  });
+});

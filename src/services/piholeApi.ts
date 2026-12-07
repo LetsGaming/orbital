@@ -95,13 +95,7 @@ async function login(instance: PiholeInstance): Promise<string> {
       password: instance.apiToken,
     })
     .catch((err: unknown) => {
-      // The AxiosError holds the request body, and with it the password.
-      const status = (err as { response?: { status?: number } })?.response
-        ?.status;
-      throw Object.assign(
-        new Error(errorMessage(err)),
-        status !== undefined && { response: { status } },
-      );
+      throw sanitizedError(err);
     });
 
   const sid = data?.session?.sid;
@@ -187,7 +181,25 @@ export function errorMessage(err: unknown): string {
   return "Unknown error";
 }
 
+// An AxiosError holds the request headers and body, and with them the sid or
+// the password. Only the message and the status may leave this module.
+function sanitizedError(err: unknown): Error {
+  const status = (err as { response?: { status?: number } })?.response?.status;
+  return Object.assign(
+    new Error(errorMessage(err)),
+    status !== undefined && { response: { status } },
+  );
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+// A proxy can answer with a 200 page, which must not read as "disabled".
+function expectBlocking(data: unknown): BlockingStatus {
+  const blocking = (data as { blocking?: unknown } | null)?.blocking;
+  if (blocking !== "enabled" && blocking !== "disabled")
+    throw new Error("Unexpected response from Pi-hole (blocking status)");
+  return blocking;
+}
 
 export function expectArray<T>(value: unknown, what: string): T[] {
   if (!Array.isArray(value))
@@ -247,8 +259,7 @@ async function v6Call<T>(
   try {
     return await withSession(instance, fn);
   } catch (err) {
-    if (err instanceof Error) err.message = errorMessage(err);
-    throw err;
+    throw sanitizedError(err);
   }
 }
 
@@ -324,8 +335,7 @@ async function fetchSummary(client: AxiosInstance): Promise<PiholeSummary> {
   if (!d?.queries || !d.clients || !d.gravity)
     throw new Error("Connected but invalid response");
   return {
-    status:
-      blockingRes.data.blocking === "enabled" ? "enabled" : "disabled",
+    status: expectBlocking(blockingRes.data),
     dns_queries_today: d.queries.total,
     ads_blocked_today: d.queries.blocked,
     ads_percentage_today: d.queries.percent_blocked,
@@ -353,10 +363,8 @@ const PiholeApiService = {
     instance: PiholeInstance,
   ): Promise<{ status: BlockingStatus }> {
     return v6Call(instance, async (client) => {
-      const { data } = await client.get<{ blocking: "enabled" | "disabled" }>(
-        "/api/dns/blocking",
-      );
-      return { status: data.blocking === "enabled" ? "enabled" : "disabled" };
+      const { data } = await client.get("/api/dns/blocking");
+      return { status: expectBlocking(data) };
     });
   },
 
@@ -364,11 +372,10 @@ const PiholeApiService = {
     instance: PiholeInstance,
   ): Promise<{ status: BlockingStatus }> {
     return v6Call(instance, async (client) => {
-      // POST returns { blocking: "enabled"|"disabled", timer: null }
-      const { data } = await client.post<{
-        blocking: "enabled" | "disabled";
-      }>("/api/dns/blocking", { blocking: true });
-      return { status: data.blocking === "enabled" ? "enabled" : "disabled" };
+      const { data } = await client.post("/api/dns/blocking", {
+        blocking: true,
+      });
+      return { status: expectBlocking(data) };
     });
   },
 
@@ -379,11 +386,8 @@ const PiholeApiService = {
     return v6Call(instance, async (client) => {
       const body: Record<string, unknown> = { blocking: false };
       if (seconds > 0) body.timer = seconds;
-      // POST returns { blocking: "enabled"|"disabled", timer: null }
-      const { data } = await client.post<{
-        blocking: "enabled" | "disabled";
-      }>("/api/dns/blocking", body);
-      return { status: data.blocking === "enabled" ? "enabled" : "disabled" };
+      const { data } = await client.post("/api/dns/blocking", body);
+      return { status: expectBlocking(data) };
     });
   },
 
@@ -589,6 +593,7 @@ const PiholeApiService = {
         groups?: number[];
         type?: string;
         kind?: string;
+        date_added?: number;
       }>(data?.domains, "domain list", "domain")
         .filter(
           (d) => (!d.type || d.type === type) && (!d.kind || d.kind === kind),
@@ -599,6 +604,7 @@ const PiholeApiService = {
           enabled: d.enabled ? 1 : 0,
           comment: d.comment ?? "",
           groups: d.groups,
+          date_added: d.date_added,
         }));
     });
   },

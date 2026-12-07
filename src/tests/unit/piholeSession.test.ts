@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import axios, { type AxiosInstance } from "axios";
 import { setActivePinia, createPinia } from "pinia";
@@ -347,5 +348,50 @@ describe("login errors", () => {
     );
     const dump = JSON.stringify(err) + dumpAll(err);
     expect(dump).not.toContain(secret.apiToken);
+  });
+});
+
+describe("errors that leave the service", () => {
+  const axiosError = (status?: number) =>
+    Object.assign(new Error("Request failed"), {
+      config: {
+        headers: { "X-FTL-SID": "sid-1" },
+        data: '{"password":"right"}',
+      },
+      request: { header: "X-FTL-SID: sid-1" },
+      ...(status !== undefined && {
+        response: {
+          status,
+          data: { error: { message: "Pi-hole says no" } },
+          config: { headers: { "X-FTL-SID": "sid-1" } },
+        },
+      }),
+    });
+
+  const everything = (err: unknown) =>
+    inspect(err, { depth: Infinity, showHidden: true });
+
+  it("carry the status and Pi-hole message, but no sid or password", async () => {
+    get.mockRejectedValue(axiosError(500));
+    const err = await api.getStatus(good).catch((e: unknown) => e);
+    expect(err).toMatchObject({
+      message: "Pi-hole says no",
+      response: { status: 500 },
+    });
+    expect(everything(err)).not.toMatch(/sid-1|right/);
+  });
+
+  it("are clean without a response", async () => {
+    get.mockRejectedValue(axiosError());
+    const err = await api.getStatus(good).catch((e: unknown) => e);
+    expect((err as Error).message).toBe("Request failed");
+    expect(everything(err)).not.toMatch(/sid-1|right/);
+  });
+
+  it("are clean when the login fails", async () => {
+    post.mockRejectedValue(axiosError(401));
+    const err = await ensureV6Session(good).catch((e: unknown) => e);
+    expect(err).toMatchObject({ response: { status: 401 } });
+    expect(everything(err)).not.toMatch(/sid-1|right/);
   });
 });
