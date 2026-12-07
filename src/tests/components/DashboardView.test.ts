@@ -77,7 +77,7 @@ const STUBS = {
   },
   DisableBlockingModal: {
     template: "<div />",
-    props: ["isOpen", "onlineCount"],
+    props: ["isOpen", "targetCount"],
     emits: ["close", "confirm"],
   },
 };

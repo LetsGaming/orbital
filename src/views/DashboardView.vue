@@ -94,7 +94,7 @@
 
     <DisableBlockingModal
       :is-open="showDisableModal"
-      :online-count="instanceStore.onlineCount"
+      :target-count="instanceStore.bulkTargetCount"
       @close="showDisableModal = false"
       @confirm="onDisableAll"
     />

@@ -22,7 +22,7 @@ The switch on a card turns blocking on or off for that instance. Off means indef
 - **Enable All** turns blocking on.
 - **Disable All** opens a dialog. Choose indefinitely, 30 s, 1, 5, 10 or 30 min, or 1 h.
 
-Both actions skip instances that are offline. The message afterwards reports the real result: how many instances succeeded, which failed and why, and which were skipped.
+Both actions skip instances that are offline and include those with unknown status. The dialog shows how many instances it acts on. The message afterwards reports the real result: how many instances succeeded, which failed and why, and which were skipped.
 
 ## Totals
 

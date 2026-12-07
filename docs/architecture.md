@@ -54,6 +54,7 @@ Components use the Options API (`defineComponent`).
 | Key | Storage | Content |
 |---|---|---|
 | `orbital_instances` | `localStorage` | Instances with passwords |
+| `orbital_instances_corrupt` | `localStorage` | Copy of a damaged `orbital_instances` value, with passwords |
 | `orbital_app_settings` | `localStorage` | App settings |
 | `orbital_theme` | `localStorage` | `dark` (default) or `light` |
 | `orbital_v6sid_` prefix | `sessionStorage` | Session IDs |

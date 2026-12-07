@@ -10,6 +10,7 @@ import { setActivePinia, createPinia } from "pinia";
 import { useInstanceStore } from "@/stores/instanceStore";
 import type { NewInstanceConfig, PiholeInstance } from "@/types/instance";
 import type { PiholeSummary } from "@/types/api";
+import { useNotificationStore } from "@/stores/notificationStore";
 import { LEGACY_V5_MESSAGE } from "@/types/instance";
 import { flushPromises } from "@vue/test-utils";
 
@@ -736,5 +737,68 @@ describe("instanceStore blocking results", () => {
       failed: [{ name: "B", message: "boom" }],
       skipped: ["C"],
     });
+  });
+});
+
+describe("corrupt stored instances", () => {
+  const KEY = "orbital_instances";
+  const BACKUP = "orbital_instances_corrupt";
+  const valid = { id: "a", url: "http://a", apiVersion: "v6" };
+
+  beforeEach(() => setActivePinia(createPinia()));
+
+  it.each([
+    ['{"instances":[{"apiToken":"hunter2"'],
+    ["null"],
+    ['{"other":1}'],
+    [JSON.stringify({ instances: [valid, { apiToken: "hunter2" }] })],
+  ])("backs up %s, tells the user and logs nothing", (raw) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    localStorage.setItem(KEY, raw);
+    const store = useInstanceStore();
+    store._loadFromStorage();
+
+    expect(localStorage.getItem(BACKUP)).toBe(raw);
+    expect(useNotificationStore().toasts).toMatchObject([{ type: "error" }]);
+    expect(log).not.toHaveBeenCalled();
+    store._saveToStorage();
+    expect(localStorage.getItem(BACKUP)).toBe(raw);
+    log.mockRestore();
+  });
+
+  it("does not overwrite the value when the backup cannot be written", () => {
+    localStorage.setItem(KEY, "broken");
+    const spy = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("quota");
+    });
+    const store = useInstanceStore();
+    store._loadFromStorage();
+    spy.mockClear().mockRestore();
+    store._saveToStorage();
+    expect(localStorage.getItem(KEY)).toBe("broken");
+  });
+
+  it("makes no backup of a valid value", () => {
+    localStorage.setItem(KEY, JSON.stringify({ instances: [valid] }));
+    useInstanceStore()._loadFromStorage();
+    expect(localStorage.getItem(BACKUP)).toBeNull();
+    expect(useNotificationStore().toasts).toEqual([]);
+  });
+
+  it("removes the backup on request", () => {
+    localStorage.setItem(BACKUP, "broken");
+    useInstanceStore().removeCorruptBackup();
+    expect(localStorage.getItem(BACKUP)).toBeNull();
+  });
+});
+
+describe("bulk blocking targets", () => {
+  it("counts every instance that is not offline", () => {
+    setActivePinia(createPinia());
+    const store = useInstanceStore();
+    store.instances = ["online", "unknown", "offline"].map(
+      (status) => ({ id: status, status }) as never,
+    );
+    expect(store.bulkTargetCount).toBe(2);
   });
 });

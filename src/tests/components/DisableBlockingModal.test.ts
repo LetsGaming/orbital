@@ -27,3 +27,16 @@ describe("DisableBlockingModal", () => {
     expect(select(w).value).toBe("600");
   });
 });
+
+describe("DisableBlockingModal wording", () => {
+  it("states the count and that offline instances are skipped", () => {
+    const w = mount(DisableBlockingModal, {
+      props: { isOpen: true, targetCount: 2 },
+      global: { stubs },
+    });
+    expect(w.text()).toContain(
+      "disable ad blocking on 2 instances. Offline instances are skipped.",
+    );
+    expect(w.text()).not.toContain("online");
+  });
+});

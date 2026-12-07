@@ -30,6 +30,7 @@ import { defineStore } from "pinia";
 import { watch, type WatchStopHandle } from "vue";
 import { useAppSettings } from "@/composables/useAppSettings";
 import PiholeApiService from "@/services/piholeApi";
+import { useNotificationStore } from "@/stores/notificationStore";
 import {
   LEGACY_V5_MESSAGE,
   isLegacyRecord,
@@ -40,6 +41,7 @@ import {
 import type { PiholeSummary } from "@/types/api";
 
 const STORAGE_KEY = "orbital_instances";
+const CORRUPT_BACKUP_KEY = "orbital_instances_corrupt";
 const OFFLINE_THRESHOLD = 2;
 
 export interface BulkBlockingResult {
@@ -48,13 +50,36 @@ export interface BulkBlockingResult {
   skipped: string[];
 }
 
+function isBulkTarget(instance: PiholeInstance): boolean {
+  return instance.status !== "offline";
+}
+
+// The parse error is not logged, because its message can quote a password.
+function parseState(raw: string): PersistedState | null {
+  try {
+    const parsed = JSON.parse(raw) as PersistedState | null;
+    return Array.isArray(parsed?.instances) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function backUpCorrupt(raw: string): boolean {
+  try {
+    localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function toggleEach(
   instances: PiholeInstance[],
   toggle: (id: string) => Promise<void>,
 ): Promise<BulkBlockingResult> {
   const result: BulkBlockingResult = { ok: [], failed: [], skipped: [] };
   const targets = instances.filter((i) => {
-    if (i.status !== "offline") return true;
+    if (isBulkTarget(i)) return true;
     result.skipped.push(i.name);
     return false;
   });
@@ -99,6 +124,8 @@ interface InstanceStoreState {
   _pollHandle: ReturnType<typeof setInterval> | null;
   _pollWatch: WatchStopHandle | null;
   _booted: boolean;
+  /** Set when the stored value is corrupt and could not be backed up. */
+  _saveBlocked: boolean;
 }
 
 export const useInstanceStore = defineStore("instance", {
@@ -114,6 +141,7 @@ export const useInstanceStore = defineStore("instance", {
     _pollHandle: null,
     _pollWatch: null,
     _booted: false,
+    _saveBlocked: false,
   }),
 
   getters: {
@@ -131,6 +159,10 @@ export const useInstanceStore = defineStore("instance", {
 
     offlineCount(state): number {
       return state.instances.filter((i) => i.status === "offline").length;
+    },
+
+    bulkTargetCount(state): number {
+      return state.instances.filter(isBulkTarget).length;
     },
 
     activeInstance(state): PiholeInstance | null {
@@ -176,10 +208,19 @@ export const useInstanceStore = defineStore("instance", {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
-        const parsed = JSON.parse(raw) as PersistedState;
-        const records = Array.isArray(parsed?.instances)
-          ? (parsed.instances as unknown[]).filter(isStoredInstance)
-          : [];
+        const parsed = parseState(raw);
+        const stored: unknown[] = parsed?.instances ?? [];
+        const records = stored.filter(isStoredInstance);
+        if (!parsed || records.length < stored.length) {
+          this._saveBlocked = !backUpCorrupt(raw);
+          useNotificationStore().error(
+            this._saveBlocked
+              ? "Saved instances are damaged and could not be backed up. Changes are not saved."
+              : `Saved instances are damaged. The original is kept under "${CORRUPT_BACKUP_KEY}" in browser storage.`,
+            0,
+          );
+        }
+        if (!parsed) return;
         this.instances = records.map(({ apiVersion, ...instance }) => ({
           ...(instance as PiholeInstance),
           name: typeof instance.name === "string" ? instance.name : instance.url,
@@ -221,7 +262,13 @@ export const useInstanceStore = defineStore("instance", {
       }
     },
 
+    removeCorruptBackup(): void {
+      localStorage.removeItem(CORRUPT_BACKUP_KEY);
+      this._saveBlocked = false;
+    },
+
     _saveToStorage(): void {
+      if (this._saveBlocked) return;
       try {
         localStorage.setItem(
           STORAGE_KEY,

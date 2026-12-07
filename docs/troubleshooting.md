@@ -31,6 +31,12 @@ Orbital hides values that Pi-hole does not report. VMs and containers often have
 
 Orbital waits 120 seconds. Check the result in the Pi-hole web interface.
 
+## "Saved instances are damaged"
+
+Orbital could not read some or all of the stored instances. The original text is in browser storage under `orbital_instances_corrupt`. It contains your passwords. Copy what you need, then add the instances again or import a config export. **Clear All Data** removes the copy.
+
+If the message says that the backup failed, Orbital does not save changes, so that the original stays. Free browser storage and reload.
+
 ## A page gives 404 after a reload
 
 The web server has no SPA fallback. See the Deployment page.

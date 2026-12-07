@@ -382,6 +382,7 @@ export default defineComponent({
 
     clearAll() {
       if (!confirm("Clear ALL data? This cannot be undone.")) return;
+      this.instanceStore.removeCorruptBackup();
       [...this.instanceStore.instances].forEach((i) =>
         this.instanceStore.removeInstance(i.id),
       );

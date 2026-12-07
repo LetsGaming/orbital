@@ -12,9 +12,9 @@
     </ion-header>
     <ion-content class="page-content">
       <p style="color: var(--text-secondary); margin-bottom: 20px">
-        This will disable ad blocking on all {{ onlineCount }} online instance{{
-          onlineCount !== 1 ? "s" : ""
-        }}.
+        This will disable ad blocking on {{ targetCount }} instance{{
+          targetCount !== 1 ? "s" : ""
+        }}. Offline instances are skipped.
       </p>
       <div class="field-group">
         <label class="field-label">Duration</label>
@@ -66,7 +66,7 @@ export default defineComponent({
 
   props: {
     isOpen: { type: Boolean, required: true },
-    onlineCount: { type: Number, default: 0 },
+    targetCount: { type: Number, default: 0 },
   },
 
   emits: ["close", "confirm"],
