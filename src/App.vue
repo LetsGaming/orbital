@@ -219,7 +219,7 @@ export default defineComponent({
   },
 
   beforeUnmount() {
-    this.instanceStore.stopPolling();
+    this.instanceStore._stopPolling();
   },
 
   methods: {

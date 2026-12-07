@@ -1,37 +1,33 @@
 # Dashboard
 
-The Dashboard gives an at-a-glance overview of every configured instance and aggregate stats across all of them.
+The Dashboard shows combined totals and one card for each instance.
 
 ## Instance Cards
 
-Each Pi-hole gets its own card showing:
-
 | Stat | Description |
 |---|---|
-| Queries | Total DNS queries today |
-| Blocked | Queries blocked today |
-| Block rate | Percentage of queries blocked |
-| Domains | Number of domains in the blocklist |
+| Queries | DNS queries in the Pi-hole summary |
+| Blocked | Blocked queries |
+| Block rate | Percentage of blocked queries |
+| Domains | Domains on the blocklist |
 
-A **status stripe** at the top of the card indicates connectivity:
-- 🟢 Green — online and authenticated
-- 🔴 Red — unreachable or auth failed
+The status dot shows online, offline or unknown. An instance is marked offline after two failed refreshes in a row. An offline card shows the error message.
 
-## Per-Instance Blocking Toggle
+## Blocking for One Instance
 
-The toggle at the bottom of each card enables or disables blocking for **that instance only**. Changes take effect immediately.
+The switch on a card turns blocking on or off for that instance. Off means indefinitely.
 
-## Global Controls
+## Blocking for All Instances
 
-The control bar above the cards acts on **all online instances at once**:
+- **Enable All** turns blocking on.
+- **Disable All** opens a dialog. Choose indefinitely, 30 s, 1, 5, 10 or 30 min, or 1 h.
 
-- **Enable All** — re-enables blocking everywhere
-- **Disable All** — opens a dialog to choose a duration (30 s to 1 hour, or indefinitely)
+Both actions skip instances that are offline and include those with unknown status. The dialog shows how many instances it acts on. The message afterwards reports the real result: how many instances succeeded, which failed and why, and which were skipped.
 
-## Aggregate Stats
+## Totals
 
-Below the cards, a summary row shows combined totals across all instances: total queries, total blocked, average block rate, and number of domains across all lists.
+The top row shows queries, blocked queries, block rate, domains in lists, online instances and unique clients. Domains and clients are sums. A domain or client that two instances know counts twice.
 
 ## Refreshing
 
-Click **Refresh** in the page header to manually poll all instances. Automatic polling runs every 30 seconds by default (configurable in Settings).
+Orbital refreshes at the **Poll Interval** from Settings (default 30 seconds). Use **Refresh** in the header to refresh now.

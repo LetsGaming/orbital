@@ -25,10 +25,7 @@ const HardwareService = {
         : ({} as Record<string, string>);
 
     return {
-      cpuLoad: HardwareService._parseCpuLoad(
-        sumData as Record<string, unknown>,
-        sysData,
-      ),
+      cpuLoad: HardwareService._parseNum(sysData.cpu_percent),
       cpuTemp: HardwareService._parseCpuTemp(sysData),
       cpuModel: sysData.cpu_model ?? null,
       cpuCores: sysData.cpu_cores ? parseInt(sysData.cpu_cores, 10) : null,
@@ -38,13 +35,7 @@ const HardwareService = {
       memFree: HardwareService._parseNum(sysData.mem_free),
       memPercent: HardwareService._calcMemPercent(sysData),
 
-      diskTotal: HardwareService._parseNum(sysData.disk_total),
-      diskUsed: HardwareService._parseNum(sysData.disk_used),
-      diskPercent:
-        sysData.disk_percent != null ? parseFloat(sysData.disk_percent) : null,
-
       hostname: sysData.hostname ?? null,
-      ipAddress: sysData.local_ip ?? null,
       interface: sysData.interface ?? null,
 
       uptimeSeconds: sysData.uptime ? parseInt(sysData.uptime, 10) : null,
@@ -52,9 +43,9 @@ const HardwareService = {
         ? PiholeApiService.formatUptime(parseInt(sysData.uptime, 10))
         : null,
 
-      piholeVersion: verData.core_current ?? verData.core_version ?? null,
-      ftlVersion: verData.FTL_current ?? verData.FTL_version ?? null,
-      webVersion: verData.web_current ?? verData.web_version ?? null,
+      piholeVersion: verData.core_current ?? null,
+      ftlVersion: verData.FTL_current ?? null,
+      webVersion: verData.web_current ?? null,
 
       domainsBlocked:
         (sumData as Record<string, unknown>).domains_being_blocked != null
@@ -74,15 +65,6 @@ const HardwareService = {
   },
 
   // ─── Private parsers ───────────────────────────────────────────────────────
-
-  _parseCpuLoad(
-    sumData: Record<string, unknown>,
-    sysData: Record<string, string>,
-  ): number | null {
-    if (sysData.cpu_percent != null) return parseFloat(sysData.cpu_percent);
-    if (sumData.cpu_usage != null) return parseFloat(String(sumData.cpu_usage));
-    return null;
-  },
 
   _parseCpuTemp(sysData: Record<string, string>): number | null {
     if (sysData.cpu_temp == null) return null;

@@ -21,6 +21,7 @@
         v-if="entry.status === 'blocked'"
         class="btn btn-ghost btn-sm btn-icon"
         title="Whitelist domain"
+        aria-label="Whitelist domain"
         @click="$emit('whitelist', entry.domain, entry._instanceId)"
       >
         <ion-icon
@@ -32,6 +33,7 @@
         v-else
         class="btn btn-ghost btn-sm btn-icon"
         title="Blacklist domain"
+        aria-label="Blacklist domain"
         @click="$emit('blacklist', entry.domain, entry._instanceId)"
       >
         <ion-icon :icon="banOutline" style="color: var(--accent-red)" />
@@ -39,6 +41,7 @@
       <button
         class="btn btn-ghost btn-sm btn-icon"
         title="Copy domain"
+        aria-label="Copy domain"
         @click="$emit('copy', entry.domain)"
       >
         <ion-icon :icon="copyOutline" />

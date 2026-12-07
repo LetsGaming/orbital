@@ -4,9 +4,8 @@
  * Key design decisions:
  *
  * 1. SINGLE POLLING OWNER
- *    The store owns the 30 s poll loop exclusively. Views must not call
- *    refreshAll / startPolling / loadFromStorage. Legacy call sites are kept
- *    as no-ops so nothing throws.
+ *    The store owns the poll loop exclusively. Views must not start or
+ *    stop it.
  *
  * 2. DEDUPLICATED REFRESHES
  *    Only one getSummary request is allowed in-flight per instance at a time.
@@ -28,21 +27,87 @@
  */
 
 import { defineStore } from "pinia";
+import { watch, type WatchStopHandle } from "vue";
+import { useAppSettings } from "@/composables/useAppSettings";
 import PiholeApiService from "@/services/piholeApi";
-import type {
-  PiholeInstance,
-  NewInstanceConfig,
-  UpdateInstanceConfig,
+import { useNotificationStore } from "@/stores/notificationStore";
+import {
+  LEGACY_V5_MESSAGE,
+  isLegacyRecord,
+  type PiholeInstance,
+  type NewInstanceConfig,
+  type UpdateInstanceConfig,
 } from "@/types/instance";
 import type { PiholeSummary } from "@/types/api";
 
 const STORAGE_KEY = "orbital_instances";
-const POLL_INTERVAL_MS = 30_000;
+const CORRUPT_BACKUP_KEY = "orbital_instances_corrupt";
 const OFFLINE_THRESHOLD = 2;
+
+export interface BulkBlockingResult {
+  ok: string[];
+  failed: { name: string; message: string }[];
+  skipped: string[];
+}
+
+function isBulkTarget(instance: PiholeInstance): boolean {
+  return instance.status !== "offline";
+}
+
+// The parse error is not logged, because its message can quote a password.
+function parseState(raw: string): PersistedState | null {
+  try {
+    const parsed = JSON.parse(raw) as PersistedState | null;
+    return Array.isArray(parsed?.instances) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function backUpCorrupt(raw: string): boolean {
+  try {
+    localStorage.setItem(CORRUPT_BACKUP_KEY, raw);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function toggleEach(
+  instances: PiholeInstance[],
+  toggle: (id: string) => Promise<void>,
+): Promise<BulkBlockingResult> {
+  const result: BulkBlockingResult = { ok: [], failed: [], skipped: [] };
+  const targets = instances.filter((i) => {
+    if (isBulkTarget(i)) return true;
+    result.skipped.push(i.name);
+    return false;
+  });
+  const settled = await Promise.allSettled(targets.map((i) => toggle(i.id)));
+  settled.forEach((outcome, index) => {
+    const { name } = targets[index];
+    if (outcome.status === "fulfilled") result.ok.push(name);
+    else
+      result.failed.push({
+        name,
+        message: PiholeApiService.errorMessage(outcome.reason),
+      });
+  });
+  return result;
+}
 
 interface PersistedState {
   instances: PiholeInstance[];
   activeInstanceId: string | null;
+}
+
+type StoredInstance = Pick<PiholeInstance, "id" | "url"> &
+  Partial<PiholeInstance> & { apiVersion?: string };
+
+function isStoredInstance(value: unknown): value is StoredInstance {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return typeof record.id === "string" && typeof record.url === "string";
 }
 
 interface InstanceStoreState {
@@ -57,7 +122,10 @@ interface InstanceStoreState {
   /** >0 while a getSummary request is in-flight for this instance. */
   _refreshInFlight: Record<string, number>;
   _pollHandle: ReturnType<typeof setInterval> | null;
+  _pollWatch: WatchStopHandle | null;
   _booted: boolean;
+  /** Set when the stored value is corrupt and could not be backed up. */
+  _saveBlocked: boolean;
 }
 
 export const useInstanceStore = defineStore("instance", {
@@ -71,7 +139,9 @@ export const useInstanceStore = defineStore("instance", {
     _blockingInFlight: {},
     _refreshInFlight: {},
     _pollHandle: null,
+    _pollWatch: null,
     _booted: false,
+    _saveBlocked: false,
   }),
 
   getters: {
@@ -89,6 +159,10 @@ export const useInstanceStore = defineStore("instance", {
 
     offlineCount(state): number {
       return state.instances.filter((i) => i.status === "offline").length;
+    },
+
+    bulkTargetCount(state): number {
+      return state.instances.filter(isBulkTarget).length;
     },
 
     activeInstance(state): PiholeInstance | null {
@@ -134,8 +208,26 @@ export const useInstanceStore = defineStore("instance", {
       try {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
-        const parsed = JSON.parse(raw) as PersistedState;
-        this.instances = parsed.instances ?? [];
+        const parsed = parseState(raw);
+        const stored: unknown[] = parsed?.instances ?? [];
+        const records = stored.filter(isStoredInstance);
+        if (!parsed || records.length < stored.length) {
+          this._saveBlocked = !backUpCorrupt(raw);
+          useNotificationStore().error(
+            this._saveBlocked
+              ? "Saved instances are damaged and could not be backed up. Changes are not saved."
+              : `Saved instances are damaged. The original is kept under "${CORRUPT_BACKUP_KEY}" in browser storage.`,
+            0,
+          );
+        }
+        if (!parsed) return;
+        this.instances = records.map(({ apiVersion, ...instance }) => ({
+          ...(instance as PiholeInstance),
+          name: typeof instance.name === "string" ? instance.name : instance.url,
+          apiToken:
+            typeof instance.apiToken === "string" ? instance.apiToken : "",
+          legacyV5: isLegacyRecord({ ...instance, apiVersion }),
+        }));
         this.activeInstanceId = parsed.activeInstanceId ?? null;
 
         if (
@@ -170,7 +262,14 @@ export const useInstanceStore = defineStore("instance", {
       }
     },
 
+    removeCorruptBackup(): void {
+      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(CORRUPT_BACKUP_KEY);
+      this._saveBlocked = false;
+    },
+
     _saveToStorage(): void {
+      if (this._saveBlocked) return;
       try {
         localStorage.setItem(
           STORAGE_KEY,
@@ -192,7 +291,7 @@ export const useInstanceStore = defineStore("instance", {
         name: config.name,
         url: config.url.replace(/\/$/, ""),
         apiToken: config.apiToken,
-        apiVersion: config.apiVersion ?? "v5",
+        legacyV5: config.legacyV5 ?? false,
         status: "unknown",
         addedAt: new Date().toISOString(),
       };
@@ -214,11 +313,22 @@ export const useInstanceStore = defineStore("instance", {
       const idx = this.instances.findIndex((i) => i.id === id);
       if (idx === -1) throw new Error(`Instance ${id} not found`);
 
-      const allowed = ["name", "url", "apiToken", "apiVersion"] as const;
+      const allowed = ["name", "url", "apiToken"] as const;
       const updated = { ...this.instances[idx] };
       allowed.forEach((key) => {
         if (key in updates) (updated as any)[key] = (updates as any)[key]; // eslint-disable-line @typescript-eslint/no-explicit-any
       });
+
+      // The edit form blanks a legacy token, so a non-empty value is user input.
+      if (updates.apiToken) updated.legacyV5 = false;
+
+      const previous = this.instances[idx];
+      if (
+        updated.url !== previous.url ||
+        updated.apiToken !== previous.apiToken
+      ) {
+        void PiholeApiService.endSession(previous);
+      }
 
       const next = [...this.instances];
       next[idx] = updated;
@@ -229,6 +339,8 @@ export const useInstanceStore = defineStore("instance", {
     },
 
     removeInstance(id: string): void {
+      const removed = this.instances.find((i) => i.id === id);
+      if (removed) void PiholeApiService.endSession(removed);
       this.instances = this.instances.filter((i) => i.id !== id);
 
       const { [id]: _s, ...s } = this.summaryData;
@@ -262,6 +374,12 @@ export const useInstanceStore = defineStore("instance", {
     async refreshInstance(id: string): Promise<void> {
       const instance = this.instances.find((i) => i.id === id);
       if (!instance) return;
+
+      if (instance.legacyV5) {
+        this.errors = { ...this.errors, [id]: LEGACY_V5_MESSAGE };
+        this._setInstanceStatus(id, "offline");
+        return;
+      }
 
       // DEDUPLICATION: if a request is already in-flight, drop this call.
       // The pending request will update state when it resolves.
@@ -340,14 +458,14 @@ export const useInstanceStore = defineStore("instance", {
         ...this._blockingInFlight,
         [id]: (this._blockingInFlight[id] ?? 0) + 1,
       };
+      const previous = this.summaryData[id]?.status;
       this._writeSummaryStatus(id, "enabled");
 
       try {
         const result = await PiholeApiService.enableBlocking(inst);
         this._writeSummaryStatus(id, result.status);
       } catch (err) {
-        // On error, revert optimistic write so UI isn't stuck
-        this._writeSummaryStatus(id, "disabled");
+        if (previous) this._writeSummaryStatus(id, previous);
         throw err;
       } finally {
         this._blockingInFlight = {
@@ -365,14 +483,14 @@ export const useInstanceStore = defineStore("instance", {
         ...this._blockingInFlight,
         [id]: (this._blockingInFlight[id] ?? 0) + 1,
       };
+      const previous = this.summaryData[id]?.status;
       this._writeSummaryStatus(id, "disabled");
 
       try {
         const result = await PiholeApiService.disableBlocking(inst, seconds);
         this._writeSummaryStatus(id, result.status);
       } catch (err) {
-        // Revert optimistic write
-        this._writeSummaryStatus(id, "enabled");
+        if (previous) this._writeSummaryStatus(id, previous);
         throw err;
       } finally {
         this._blockingInFlight = {
@@ -382,19 +500,13 @@ export const useInstanceStore = defineStore("instance", {
       }
     },
 
-    async enableAllBlocking(): Promise<void> {
-      await Promise.allSettled(
-        this.instances
-          .filter((i) => i.status === "online" || i.status === "unknown")
-          .map((i) => this.enableBlocking(i.id)),
-      );
+    async enableAllBlocking(): Promise<BulkBlockingResult> {
+      return toggleEach(this.instances, (id) => this.enableBlocking(id));
     },
 
-    async disableAllBlocking(seconds = 0): Promise<void> {
-      await Promise.allSettled(
-        this.instances
-          .filter((i) => i.status === "online" || i.status === "unknown")
-          .map((i) => this.disableBlocking(i.id, seconds)),
+    async disableAllBlocking(seconds = 0): Promise<BulkBlockingResult> {
+      return toggleEach(this.instances, (id) =>
+        this.disableBlocking(id, seconds),
       );
     },
 
@@ -402,28 +514,27 @@ export const useInstanceStore = defineStore("instance", {
 
     _startPolling(): void {
       if (this._pollHandle !== null) return;
+      const { settings } = useAppSettings();
       this._pollHandle = setInterval(
         () => void this.refreshAll(),
-        POLL_INTERVAL_MS,
+        settings.pollInterval,
+      );
+      this._pollWatch = watch(
+        () => settings.pollInterval,
+        () => {
+          this._stopPolling();
+          this._startPolling();
+        },
       );
     },
 
     _stopPolling(): void {
+      this._pollWatch?.();
+      this._pollWatch = null;
       if (this._pollHandle !== null) {
         clearInterval(this._pollHandle);
         this._pollHandle = null;
       }
-    },
-
-    // ── Legacy no-op shims (called from views, now handled by _boot) ─────────
-    loadFromStorage(): void {
-      /* no-op */
-    },
-    startPolling(): void {
-      /* no-op */
-    },
-    stopPolling(): void {
-      /* no-op */
     },
   },
 });

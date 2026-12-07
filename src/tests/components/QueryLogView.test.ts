@@ -11,12 +11,16 @@
  *   statusFilter, searchQuery, isLive, fetchLog(), clearEntries(), toggleLive()
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import QueryLogView from "@/views/QueryLogView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { markRaw } from "vue";
+import { useNotificationStore } from "@/stores/notificationStore";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
+import PiholeApiService from "@/services/piholeApi";
+import { useAppSettings } from "@/composables/useAppSettings";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -55,6 +59,7 @@ vi.mock("@/services/piholeApi", () => ({
       },
     ]),
     addToList: vi.fn().mockResolvedValue({ success: true }),
+    endSession: vi.fn(),
     errorMessage: (e: unknown) => (e as Error)?.message ?? "Error",
   },
 }));
@@ -154,7 +159,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -172,7 +176,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -193,7 +196,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -213,7 +215,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -233,7 +234,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -292,5 +292,175 @@ describe("QueryLogView", () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
       "test.domain.com",
     );
+  });
+});
+
+describe("QueryLogView paging and stale fetches", () => {
+  const rows = (prefix: string, n: number) =>
+    Array.from({ length: n }, (_, i) => makeEntry(i)).map((e, i) => ({
+      ...e,
+      domain: `${prefix}${i}.com`,
+    }));
+
+  async function mountOnPageTwo() {
+    vi.mocked(PiholeApiService.getQueryLog).mockResolvedValue(rows("d", 60));
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useInstanceStore();
+    store.addInstance({ name: "A", url: "http://pi.a", apiToken: "tok" });
+    store.addInstance({ name: "B", url: "http://pi.b", apiToken: "tok" });
+    const w = mount(QueryLogView, {
+      global: { plugins: [pinia], stubs: STUBS },
+    });
+    await flushPromises();
+    w.vm.page = 2;
+    w.vm.rebuildView();
+    return { w, store };
+  }
+
+  it("shows other rows when the page buttons are clicked while paused", async () => {
+    const { w } = await mountOnPageTwo();
+    w.vm.toggleLive();
+    await w.find('button[aria-label="Previous page"]').trigger("click");
+    expect(w.vm.page).toBe(1);
+    expect(w.findAll(".log-row")).toHaveLength(50);
+    await w.find('button[aria-label="Next page"]').trigger("click");
+    await w.find('button[aria-label="Next page"]').trigger("click");
+    expect(w.findAll(".log-row")).toHaveLength(20);
+  });
+
+  it("keeps the page across a poll", async () => {
+    const { w } = await mountOnPageTwo();
+    await w.vm.fetchLog();
+    expect(w.vm.page).toBe(2);
+  });
+
+  it.each([
+    ["status filter", { statusFilter: "allowed" }],
+    ["search", { searchQuery: "d" }],
+  ])("resets the page on a %s change", async (_name, change) => {
+    const { w } = await mountOnPageTwo();
+    Object.assign(w.vm, change);
+    await w.vm.$nextTick();
+    expect(w.vm.page).toBe(1);
+  });
+
+  it("resets the page on instance and fetch count changes", async () => {
+    const { w, store } = await mountOnPageTwo();
+    w.vm.changeInstance(store.instances[1].id);
+    await flushPromises();
+    expect(w.vm.page).toBe(1);
+    w.vm.page = 2;
+    w.vm.changeFetchCount(200);
+    await flushPromises();
+    expect(w.vm.page).toBe(1);
+  });
+
+  it("does not let a stale fetch overwrite a newer selection", async () => {
+    const { w, store } = await mountOnPageTwo();
+    let late!: (v: ReturnType<typeof rows>) => void;
+    vi.mocked(PiholeApiService.getQueryLog)
+      .mockReturnValueOnce(new Promise((r) => (late = r)))
+      .mockResolvedValueOnce(rows("new", 1));
+    w.vm.changeInstance(store.instances[0].id);
+    w.vm.changeInstance(store.instances[1].id);
+    await flushPromises();
+    late(rows("old", 2));
+    await flushPromises();
+    expect(w.vm.totalFiltered).toBe(1);
+    expect(w.vm.isLoading).toBe(false);
+  });
+
+  it("does not start a second poll while one is pending", async () => {
+    const { w, store } = await mountOnPageTwo();
+    w.vm.changeInstance(store.instances[0].id);
+    await flushPromises();
+    vi.mocked(PiholeApiService.getQueryLog).mockClear();
+    let done!: (v: ReturnType<typeof rows>) => void;
+    vi.mocked(PiholeApiService.getQueryLog).mockReturnValueOnce(
+      new Promise((r) => (done = r)),
+    );
+    void w.vm.fetchLog();
+    void w.vm.fetchLog();
+    done(rows("slow", 3));
+    await flushPromises();
+    expect(PiholeApiService.getQueryLog).toHaveBeenCalledTimes(1);
+    expect(w.vm.totalFiltered).toBe(3);
+  });
+
+  it("falls back to all instances when the selected one is removed", async () => {
+    const { w, store } = await mountOnPageTwo();
+    w.vm.changeInstance(store.instances[0].id);
+    store.removeInstance(store.instances[0].id);
+    await flushPromises();
+    expect(w.vm.selectedInstanceId).toBe("all");
+  });
+});
+
+describe("QueryLogView refresh interval setting", () => {
+  afterEach(() => {
+    useAppSettings().reset();
+    vi.useRealTimers();
+  });
+
+  it("refreshes at logRefreshInterval and follows changes", async () => {
+    vi.useFakeTimers();
+    const { settings } = useAppSettings();
+    settings.logRefreshInterval = 10000;
+    const w = createWrapper();
+    useInstanceStore().addInstance({
+      name: "A",
+      url: "http://interval.local",
+      apiToken: "t",
+    });
+    // Wrappers left mounted by earlier tests also poll.
+    const calls = () =>
+      vi
+        .mocked(PiholeApiService.getQueryLog)
+        .mock.calls.filter(([i]) => i.url === "http://interval.local");
+    await flushPromises();
+    vi.mocked(PiholeApiService.getQueryLog).mockClear();
+
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(calls()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls()).toHaveLength(1);
+
+    settings.logRefreshInterval = 3000;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(calls()).toHaveLength(2);
+
+    w.vm.toggleLive();
+    settings.logRefreshInterval = 5000;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(calls()).toHaveLength(2);
+    w.unmount();
+  });
+});
+
+describe("a selected v5 instance", () => {
+  it("shows the message inline, without fetch or toast", async () => {
+    setActivePinia(createPinia());
+    const store = useInstanceStore();
+    const inst = store.addInstance({
+      name: "Old",
+      url: "http://old",
+      apiToken: "x",
+      legacyV5: true,
+    });
+    const w = mount(QueryLogView, { global: { stubs: STUBS } });
+    const vm = w.vm as unknown as {
+      changeInstance(id: string): void;
+      fetchLog(): Promise<void>;
+    };
+    vi.mocked(PiholeApiService.getQueryLog).mockClear();
+    vm.changeInstance(inst.id);
+    await vm.fetchLog();
+    await flushPromises();
+
+    expect(PiholeApiService.getQueryLog).not.toHaveBeenCalled();
+    expect(useNotificationStore().toasts).toEqual([]);
+    expect(w.html()).toContain(LEGACY_V5_MESSAGE);
+    w.unmount();
   });
 });

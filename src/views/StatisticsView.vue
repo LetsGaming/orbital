@@ -164,6 +164,7 @@ export default defineComponent({
       topClients: {} as TopClientsMap,
       isLoadingCharts: false,
       isLoadingTop: false,
+      loadSeq: 0,
       fmt,
       fmtPct,
     };
@@ -194,9 +195,8 @@ export default defineComponent({
     /**
      * Summary shown in the stat cards.
      * - Single instance: data straight from the store.
-     * - All instances: summed totals; unique_clients and domains_being_blocked
-     *   are derived from the union of top-N keys (see topClients / topBlocked
-     *   which are already merged across instances).
+     * - All instances: summed totals. A client or list domain known to several
+     *   instances counts once per instance.
      */
     displaySummary(): PiholeSummary | null {
       if (!this.isAllMode) {
@@ -211,6 +211,7 @@ export default defineComponent({
       let totalQueries = 0;
       let totalBlocked = 0;
       let totalCached = 0;
+      let totalClients = 0;
       let hasData = false;
 
       instances.forEach((inst) => {
@@ -220,6 +221,7 @@ export default defineComponent({
         totalQueries += Number(s.dns_queries_today) || 0;
         totalBlocked += Number(s.ads_blocked_today) || 0;
         totalCached += Number(s.queries_cached) || 0;
+        totalClients += Number(s.unique_clients) || 0;
       });
 
       if (!hasData) return null;
@@ -227,15 +229,6 @@ export default defineComponent({
       const blockPct =
         totalQueries > 0 ? (totalBlocked / totalQueries) * 100 : 0;
 
-      // Unique clients: count of distinct keys in the merged top-clients map.
-      // After mergeTopMaps() the union of IPs/names across all instances is
-      // already deduplicated, so key count = unique clients seen network-wide.
-      // Falls back to 0 while top data is still loading.
-      const uniqueClients = Object.keys(this.topClients).length;
-
-      // Domains in blocklist: summed across instances — deduplication is not
-      // possible because the API only returns a count, not the actual list.
-      // The label in StatsOverviewCards makes this transparent to the user.
       let domainsBeingBlocked = 0;
       instances.forEach((inst) => {
         domainsBeingBlocked +=
@@ -250,7 +243,7 @@ export default defineComponent({
         ads_blocked_today: totalBlocked,
         ads_percentage_today: parseFloat(blockPct.toFixed(1)),
         domains_being_blocked: domainsBeingBlocked,
-        unique_clients: uniqueClients,
+        unique_clients: totalClients,
         queries_cached: totalCached,
       };
     },
@@ -272,41 +265,43 @@ export default defineComponent({
     void this.loadData();
   },
 
-  beforeUnmount() {
-    this.instanceStore.stopPolling();
-  },
-
   methods: {
     async loadData(): Promise<void> {
+      const seq = ++this.loadSeq;
+      this.isLoadingCharts = false;
+      this.isLoadingTop = false;
       if (this.isAllMode) {
-        await this.loadAllInstancesData();
+        await this.loadAllInstancesData(seq);
       } else {
-        await this.loadSingleInstanceData();
+        await this.loadSingleInstanceData(seq);
       }
     },
 
     // ── Single instance ──────────────────────────────────────────────────────
 
-    async loadSingleInstanceData(): Promise<void> {
-      await Promise.allSettled([this.loadOverTime(), this.loadTopData()]);
+    async loadSingleInstanceData(seq: number): Promise<void> {
+      await Promise.allSettled([this.loadOverTime(seq), this.loadTopData(seq)]);
     },
 
-    async loadOverTime(): Promise<void> {
+    async loadOverTime(seq: number): Promise<void> {
       if (!this.currentInstance) return;
       this.isLoadingCharts = true;
       try {
-        this.overTimeData = await PiholeApiService.getOverTimeData(
+        const data = await PiholeApiService.getOverTimeData(
           this.currentInstance,
         );
+        if (seq !== this.loadSeq) return;
+        this.overTimeData = data;
       } catch (err) {
+        if (seq !== this.loadSeq) return;
         console.error("[StatisticsView] loadOverTime failed:", err);
         this.overTimeData = null;
       } finally {
-        this.isLoadingCharts = false;
+        if (seq === this.loadSeq) this.isLoadingCharts = false;
       }
     },
 
-    async loadTopData(): Promise<void> {
+    async loadTopData(seq: number): Promise<void> {
       if (!this.currentInstance) return;
       this.isLoadingTop = true;
       try {
@@ -314,6 +309,7 @@ export default defineComponent({
           PiholeApiService.getTopDomains(this.currentInstance, 10),
           PiholeApiService.getTopClients(this.currentInstance, 10),
         ]);
+        if (seq !== this.loadSeq) return;
 
         this.topDomains =
           topResult.status === "fulfilled" ? topResult.value.topDomains : {};
@@ -333,32 +329,40 @@ export default defineComponent({
             clientsResult.reason,
           );
       } finally {
-        this.isLoadingTop = false;
+        if (seq === this.loadSeq) this.isLoadingTop = false;
       }
     },
 
     // ── All instances ────────────────────────────────────────────────────────
 
-    async loadAllInstancesData(): Promise<void> {
+    async loadAllInstancesData(seq: number): Promise<void> {
       const instances = this.instanceStore.instances.filter(
         (i) => i.status !== "offline",
       );
-      if (!instances.length) return;
+      if (!instances.length) {
+        this.overTimeData = null;
+        this.topDomains = {};
+        this.topBlocked = {};
+        this.topClients = {};
+        return;
+      }
 
       await Promise.allSettled([
-        this.loadAllOverTime(instances),
-        this.loadAllTopData(instances),
+        this.loadAllOverTime(instances, seq),
+        this.loadAllTopData(instances, seq),
       ]);
     },
 
     async loadAllOverTime(
       instances: ReturnType<typeof useInstanceStore>["instances"],
+      seq: number,
     ): Promise<void> {
       this.isLoadingCharts = true;
       try {
         const results = await Promise.allSettled(
           instances.map((inst) => PiholeApiService.getOverTimeData(inst)),
         );
+        if (seq !== this.loadSeq) return;
         const datasets = results
           .filter(
             (r): r is PromiseFulfilledResult<OverTimeData> =>
@@ -373,12 +377,13 @@ export default defineComponent({
         console.error("[StatisticsView] loadAllOverTime failed:", err);
         this.overTimeData = null;
       } finally {
-        this.isLoadingCharts = false;
+        if (seq === this.loadSeq) this.isLoadingCharts = false;
       }
     },
 
     async loadAllTopData(
       instances: ReturnType<typeof useInstanceStore>["instances"],
+      seq: number,
     ): Promise<void> {
       this.isLoadingTop = true;
       try {
@@ -390,6 +395,7 @@ export default defineComponent({
             instances.map((inst) => PiholeApiService.getTopClients(inst, 10)),
           ),
         ]);
+        if (seq !== this.loadSeq) return;
 
         const topMaps = topResults
           .filter(
@@ -415,7 +421,7 @@ export default defineComponent({
 
         this.topClients = mergeTopMaps(clientMaps);
       } finally {
-        this.isLoadingTop = false;
+        if (seq === this.loadSeq) this.isLoadingTop = false;
       }
     },
   },

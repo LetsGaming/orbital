@@ -4,7 +4,10 @@
     class="sortable-th"
     :class="{ active: isActive }"
     :aria-sort="ariaSort"
+    tabindex="0"
     @click="onClick"
+    @keydown.enter.prevent="onClick"
+    @keydown.space.prevent="onClick"
   >
     <span class="sortable-th-content">
       <span>{{ label || col }}</span>
@@ -105,6 +108,10 @@ export default defineComponent({
 }
 .sortable-th:hover {
   color: var(--text-primary);
+}
+.sortable-th:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: -2px;
 }
 .sortable-th.active {
   color: var(--accent-cyan);

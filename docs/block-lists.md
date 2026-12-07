@@ -1,49 +1,35 @@
 # Block Lists
 
-Manage Pi-hole's adlists and domain lists. All changes are written directly to the Pi-hole via the API and take effect immediately (or after a gravity update for adlists).
+Manage the adlists and domain lists of one instance. Use the tab bar at the top to choose the instance. Changes go directly to that Pi-hole.
 
-## Tabs
+To copy lists between instances, see the Sync page.
 
-### Adlists
+## Adlists
 
-Adlists are remote hosts-format blocklists fetched during a **gravity update**. Add the URL of any standard hosts-format list.
+Adlists are remote blocklists that Pi-hole downloads during a gravity update. This tab shows block-type adlists only. Enter a URL and an optional comment, then click **Add**. The quick-add buttons fill in the URL of a popular list. You still click **Add**.
 
-Popular community lists are available as **quick-add buttons** — click one to prefill the URL field.
+## Domain Lists
 
-After adding or removing adlists, click **Update Gravity** to rebuild the blocklist database. Gravity updates run asynchronously on the Pi-hole and typically take 30–120 seconds depending on list count and network speed.
+| Tab | Effect |
+|---|---|
+| Blacklist | Blocks exact domains |
+| Whitelist | Allows exact domains |
+| Regex Block | Blocks domains that match a regular expression |
+| Regex Allow | Allows domains that match a regular expression |
 
-### Blacklist (Deny Exact)
-
-Exact domain names that are **always blocked**, regardless of adlists. Useful for one-off additions without a full gravity update.
-
-### Whitelist (Allow Exact)
-
-Exact domain names that are **always allowed**, even if they appear in an adlist. Use this to unblock false positives.
-
-### Regex Block
-
-Regular expressions matched against queried domains — matching domains are blocked.
+Examples:
 
 ```
-# Block all subdomains of example.com
 (^|\.)example\.com$
-
-# Block any domain containing "tracker"
 tracker
 ```
 
-### Regex Allow
+The first matches `example.com` and its subdomains. The second matches any domain that contains "tracker".
 
-Regular expressions for domains that should always be allowed, even if matched by a regex block rule or adlist.
+## Removing Entries
 
-## Multiple Instances
+Every removal asks first and names the entry, the list and the instance. There is no undo. If the instance was changed or removed while the question was open, nothing is removed.
 
-Use the **instance tab bar** at the top to switch between Pi-holes. Each instance maintains its own list independently — Orbital does not sync lists between instances.
+## Update Gravity
 
-## Gravity Update
-
-Gravity rebuilds the SQLite blocklist database from all enabled adlists. You must run a gravity update after:
-- Adding or removing adlists
-- Changing adlist enable/disable state
-
-Direct blacklist/whitelist/regex changes do **not** require a gravity update — they take effect immediately.
+Click **Update Gravity** on the Adlists tab after you add or remove adlists. Orbital waits for Pi-hole to finish, for up to 120 seconds. The button shows **Updating...** during this time. Domain list changes do not need a gravity update.

@@ -39,19 +39,13 @@
         </div>
 
         <div class="form-field">
-          <label class="form-label">{{
-            local.apiVersion === "v6" ? "Web Password *" : "API Token *"
-          }}</label>
+          <label class="form-label">Web Password *</label>
           <div class="input-with-action">
             <input
               v-model="local.apiToken"
               class="input-field w-full"
               :type="showToken ? 'text' : 'password'"
-              :placeholder="
-                local.apiVersion === 'v6'
-                  ? 'Your Pi-hole web password'
-                  : 'Paste your Pi-hole API token'
-              "
+              placeholder="Your Pi-hole web password"
               required
             />
             <button
@@ -66,22 +60,8 @@
             </button>
           </div>
           <div class="form-hint text-muted text-xs mt-1">
-            <span v-if="local.apiVersion === 'v6'"
-              >Pi-hole v6: use your web UI password (Settings → General)</span
-            >
-            <span v-else
-              >Found in Pi-hole admin → Settings → API / Web Interface → Show
-              API token</span
-            >
+            Use your Pi-hole web UI password (Settings → General)
           </div>
-        </div>
-
-        <div class="form-field">
-          <label class="form-label">API Version</label>
-          <select v-model="local.apiVersion" class="input-field w-full">
-            <option value="v5">v5 (legacy, most installs)</option>
-            <option value="v6">v6 (Pi-hole v6+)</option>
-          </select>
         </div>
 
         <div v-if="error" class="alert-error mt-2">
@@ -183,7 +163,6 @@ export default defineComponent({
         name: "",
         url: "",
         apiToken: "",
-        apiVersion: "v5",
       } as NewInstanceConfig,
       showToken: false,
       testing: false,
@@ -210,12 +189,11 @@ export default defineComponent({
           this.local = {
             name: inst.name,
             url: inst.url,
-            apiToken: inst.apiToken,
-            apiVersion: inst.apiVersion,
+            apiToken: inst.legacyV5 ? "" : inst.apiToken,
           };
         } else {
           this.isEditing = false;
-          this.local = { name: "", url: "", apiToken: "", apiVersion: "v5" };
+          this.local = { name: "", url: "", apiToken: "" };
         }
         this.error = null;
         this.testResult = null;
@@ -229,7 +207,7 @@ export default defineComponent({
       if (!this.local.url || !this.local.apiToken) {
         this.testResult = {
           ok: false,
-          message: "Fill in URL and API Token first",
+          message: "Fill in URL and web password first",
           latencyMs: 0,
         };
         return;

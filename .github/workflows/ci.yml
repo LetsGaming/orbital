@@ -33,5 +33,7 @@ jobs:
 
       - run: pnpm run typecheck
 
+      - run: pnpm test
+
       - name: Build
-        run: pnpm exec vite build
+        run: pnpm run build

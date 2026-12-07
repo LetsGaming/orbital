@@ -1,5 +1,5 @@
 import axios, { type AxiosInstance } from "axios";
-import type { PiholeInstance } from "@/types/instance";
+import { LEGACY_V5_MESSAGE, type PiholeInstance } from "@/types/instance";
 import type {
   PiholeSummary,
   BlockingStatus,
@@ -15,96 +15,61 @@ import type {
   PiholeVersions,
   ConnectionTestResult,
 } from "@/types/api";
+import type { SyncItem } from "@/services/syncService";
 
-// ─── v5 Status code → QueryStatus ────────────────────────────────────────────
-
-const STATUS_MAP: Record<number, QueryStatus> = {
-  1: "blocked",
-  2: "allowed",
-  3: "cached",
-  4: "blocked",
-  5: "blocked",
-  6: "blocked",
-  7: "allowed",
-  8: "allowed",
-  9: "blocked",
-  10: "allowed",
-  11: "allowed",
-  12: "blocked",
-  13: "blocked",
-  14: "blocked",
-  15: "blocked",
-  16: "cached",
-};
+type ListUpdate = Pick<SyncItem, "comment" | "enabled" | "groups">;
 
 // ─── v6 Session cache ─────────────────────────────────────────────────────────
 
-const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const SESSION_KEY_PFX = "orbital_v6sid_";
 
-interface CachedSession {
-  sid: string;
-  expires: number;
+// Keys are JSON arrays that start with the instance id, so that a sid or a
+// login is bound to its url and can still be found by id alone.
+function boundKey(...parts: string[]): string {
+  return JSON.stringify(parts);
 }
 
-function loadSession(instanceId: string): string | null {
+function keyPrefix(instanceId: string): string {
+  return boundKey(instanceId).slice(0, -1) + ",";
+}
+
+function sessionKey(instance: PiholeInstance): string {
+  return SESSION_KEY_PFX + boundKey(instance.id, instance.url);
+}
+
+// FTL's session timeout slides with each request, so the sid is kept until the
+// server rejects it.
+function loadSession(instance: PiholeInstance): string | null {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY_PFX + instanceId);
-    if (!raw) return null;
-    const cached = JSON.parse(raw) as CachedSession;
-    if (Date.now() >= cached.expires) {
-      sessionStorage.removeItem(SESSION_KEY_PFX + instanceId);
-      return null;
-    }
-    return cached.sid;
+    return sessionStorage.getItem(sessionKey(instance));
   } catch {
     return null;
   }
 }
 
-function saveSession(instanceId: string, sid: string, ttlMs: number): void {
+function saveSession(instance: PiholeInstance, sid: string): void {
   try {
-    const entry: CachedSession = { sid, expires: Date.now() + ttlMs };
-    sessionStorage.setItem(SESSION_KEY_PFX + instanceId, JSON.stringify(entry));
+    sessionStorage.setItem(sessionKey(instance), sid);
   } catch {
     // ignore
   }
 }
 
-function dropSession(instanceId: string): void {
+function dropSession(instance: PiholeInstance): void {
   try {
-    sessionStorage.removeItem(SESSION_KEY_PFX + instanceId);
+    sessionStorage.removeItem(sessionKey(instance));
   } catch {
     // ignore
   }
 }
 
-// ─── Dev proxy helpers ────────────────────────────────────────────────────────
+// ─── URL helpers ──────────────────────────────────────────────────────────────
 
 function baseURL(instanceUrl: string): string {
-  if (import.meta.env.DEV) {
-    const b64 = btoa(instanceUrl.replace(/\/$/, ""))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    return `/pihole-proxy/${b64}`;
-  }
   return instanceUrl.replace(/\/$/, "");
 }
 
 // ─── HTTP client factories ────────────────────────────────────────────────────
-
-function v5Client(instance: PiholeInstance): AxiosInstance {
-  const client = axios.create({
-    baseURL: baseURL(instance.url),
-    timeout: 10_000,
-  });
-  client.interceptors.request.use((cfg) => {
-    cfg.params = { ...cfg.params, auth: instance.apiToken };
-    return cfg;
-  });
-  return client;
-}
 
 function v6Client(instance: PiholeInstance): AxiosInstance {
   const client = axios.create({
@@ -112,39 +77,89 @@ function v6Client(instance: PiholeInstance): AxiosInstance {
     timeout: 10_000,
   });
   client.interceptors.request.use((cfg) => {
-    const sid = loadSession(instance.id);
+    const sid = loadSession(instance);
     if (sid) cfg.headers["X-FTL-SID"] = sid;
     return cfg;
   });
   return client;
 }
 
-async function ensureV6Session(instance: PiholeInstance): Promise<string> {
-  const existing = loadSession(instance.id);
-  if (existing) return existing;
-
+async function login(instance: PiholeInstance): Promise<string> {
+  if (instance.legacyV5) throw new Error(LEGACY_V5_MESSAGE);
   const client = axios.create({
     baseURL: baseURL(instance.url),
     timeout: 10_000,
   });
-  const { data } = await client.post<{
-    session?: { sid?: string; valid?: boolean; validity?: number };
-  }>("/api/auth", { password: instance.apiToken });
+  const { data } = await client
+    .post<{ session?: { sid?: string } }>("/api/auth", {
+      password: instance.apiToken,
+    })
+    .catch((err: unknown) => {
+      throw sanitizedError(err);
+    });
 
   const sid = data?.session?.sid;
   if (!sid) throw new Error("v6 auth failed — check your Pi-hole web password");
-
-  const serverTtlMs = data.session?.validity
-    ? data.session.validity * 1000
-    : SESSION_TTL_MS;
-  const ttl = Math.max(serverTtlMs - 5 * 60 * 1000, 60_000);
-
-  saveSession(instance.id, sid, ttl);
   return sid;
 }
 
+// FTL has only 16 API seats, so a session that is no longer used is deleted.
+async function logout(instance: PiholeInstance, sid: string): Promise<void> {
+  try {
+    const client = axios.create({
+      baseURL: baseURL(instance.url),
+      timeout: 10_000,
+    });
+    await client.delete("/api/auth", { headers: { "X-FTL-SID": sid } });
+  } catch {
+    // The server expires the session on its own.
+  }
+}
+
+const pendingLogins = new Map<string, Promise<string>>();
+// Counts endSession calls per instance, to detect work that started before one.
+const sessionEpochs = new Map<string, number>();
+
+function sessionEpoch(instanceId: string): number {
+  return sessionEpochs.get(instanceId) ?? 0;
+}
+
+async function ensureV6Session(instance: PiholeInstance): Promise<string> {
+  if (instance.legacyV5) throw new Error(LEGACY_V5_MESSAGE);
+  const existing = loadSession(instance);
+  if (existing) return existing;
+
+  const key = boundKey(instance.id, instance.url, instance.apiToken);
+  const pending = pendingLogins.get(key);
+  if (pending) return pending;
+
+  const epoch = sessionEpoch(instance.id);
+  const attempt: Promise<string> = (async () => {
+    const sid = await login(instance);
+    if (epoch !== sessionEpoch(instance.id)) {
+      await logout(instance, sid);
+      throw new Error("Session ended during login");
+    }
+    saveSession(instance, sid);
+    return sid;
+  })().finally(() => {
+    if (pendingLogins.get(key) === attempt) pendingLogins.delete(key);
+  });
+  pendingLogins.set(key, attempt);
+  return attempt;
+}
+
 function clearV6Session(instanceId: string): void {
-  dropSession(instanceId);
+  const prefix = SESSION_KEY_PFX + keyPrefix(instanceId);
+  try {
+    // Backwards, because a removal shifts the later keys down.
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
 }
 
 // ─── Error normalisation ──────────────────────────────────────────────────────
@@ -166,20 +181,102 @@ export function errorMessage(err: unknown): string {
   return "Unknown error";
 }
 
+// An AxiosError holds the request headers and body, and with them the sid or
+// the password. Only the message and the status may leave this module.
+function sanitizedError(err: unknown): Error {
+  const status = (err as { response?: { status?: number } })?.response?.status;
+  return Object.assign(
+    new Error(errorMessage(err)),
+    status !== undefined && { response: { status } },
+  );
+}
+
 // ─── Helpers ──────────────────────────────────────────────────────────────────
+
+// A proxy can answer with a 200 page, which must not read as "disabled".
+function expectBlocking(data: unknown): BlockingStatus {
+  const blocking = (data as { blocking?: unknown } | null)?.blocking;
+  if (blocking !== "enabled" && blocking !== "disabled")
+    throw new Error("Unexpected response from Pi-hole (blocking status)");
+  return blocking;
+}
+
+export function expectArray<T>(value: unknown, what: string): T[] {
+  if (!Array.isArray(value))
+    throw new Error(`Unexpected response from Pi-hole (${what})`);
+  return value as T[];
+}
+
+function expectItems<T>(value: unknown, what: string, nameKey: string): T[] {
+  const items = expectArray<Record<string, unknown> | null>(value, what);
+  const valid = items.every(
+    (item) =>
+      typeof item?.[nameKey] === "string" &&
+      item[nameKey] !== "" &&
+      typeof item.enabled === "boolean" &&
+      (item.groups === undefined ||
+        (Array.isArray(item.groups) &&
+          item.groups.every((g) => typeof g === "number"))),
+  );
+  if (!valid) throw new Error(`Unexpected response from Pi-hole (${what})`);
+  return items as T[];
+}
+
+// A write can answer 2xx and still have failed for an item.
+function expectWritten(data: unknown, fallback: string): void {
+  if (!data || typeof data !== "object") throw new Error(fallback);
+  const { error, processed } = data as {
+    error?: { message?: string };
+    processed?: { errors?: Array<{ error?: string }> };
+  };
+  if (error) throw new Error(error.message ?? fallback);
+  if (processed?.errors?.length)
+    throw new Error(processed.errors[0]?.error ?? fallback);
+}
+
+// A proxy can answer any request with a 200 page, so only the status that FTL
+// sends counts as done.
+function expectStatus(res: { status: number }, status: number): void {
+  if (res.status !== status)
+    throw new Error(`Unexpected response from Pi-hole (HTTP ${res.status})`);
+}
+
+function dnsHostPath(line: string): string {
+  return `/api/config/dns/hosts/${encodeURIComponent(line)}`;
+}
+
+function toCelsius(value: number, unit?: string): number {
+  let celsius = value;
+  if (unit === "F") celsius = ((value - 32) * 5) / 9;
+  if (unit === "K") celsius = value - 273.15;
+  return Math.round(celsius * 10) / 10;
+}
 
 async function v6Call<T>(
   instance: PiholeInstance,
   fn: (client: AxiosInstance) => Promise<T>,
 ): Promise<T> {
-  await ensureV6Session(instance);
+  try {
+    return await withSession(instance, fn);
+  } catch (err) {
+    throw sanitizedError(err);
+  }
+}
+
+async function withSession<T>(
+  instance: PiholeInstance,
+  fn: (client: AxiosInstance) => Promise<T>,
+): Promise<T> {
+  const epoch = sessionEpoch(instance.id);
+  const sid = await ensureV6Session(instance);
   try {
     return await fn(v6Client(instance));
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response
       ?.status;
-    if (status === 401) {
-      clearV6Session(instance.id);
+    if (status === 401 && epoch === sessionEpoch(instance.id)) {
+      // A parallel call may already have replaced the rejected session.
+      if (loadSession(instance) === sid) dropSession(instance);
       await ensureV6Session(instance);
       return fn(v6Client(instance));
     }
@@ -216,341 +313,251 @@ function v6QueryStatus(status: string | number): QueryStatus {
   return "allowed";
 }
 
+async function fetchSummary(client: AxiosInstance): Promise<PiholeSummary> {
+  // Both requests share the same authenticated session.
+  // Do NOT catch the blocking request silently: a swallowed auth error
+  // would always default to "enabled" and mask the real problem.
+  const [summaryRes, blockingRes] = await Promise.all([
+    client.get<{
+      queries: {
+        total: number;
+        blocked: number;
+        percent_blocked: number;
+        forwarded?: number;
+        cached?: number;
+      };
+      clients: { active: number; total: number };
+      gravity: { domains_being_blocked: number; last_update?: number };
+    }>("/api/stats/summary"),
+    client.get<{ blocking: "enabled" | "disabled" }>("/api/dns/blocking"),
+  ]);
+  const d = summaryRes.data;
+  if (!d?.queries || !d.clients || !d.gravity)
+    throw new Error("Connected but invalid response");
+  return {
+    status: expectBlocking(blockingRes.data),
+    dns_queries_today: d.queries.total,
+    ads_blocked_today: d.queries.blocked,
+    ads_percentage_today: d.queries.percent_blocked,
+    domains_being_blocked: d.gravity.domains_being_blocked,
+    unique_clients: d.clients.active,
+    queries_cached: d.queries.cached,
+    queries_forwarded: d.queries.forwarded,
+    ...(d.gravity.last_update != null && {
+      gravity_last_updated: {
+        absolute: d.gravity.last_update,
+        relative: { days: 0, hours: 0, minutes: 0 },
+      },
+    }),
+  } as PiholeSummary;
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 const PiholeApiService = {
   async getSummary(instance: PiholeInstance): Promise<PiholeSummary> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        // Both requests share the same authenticated session from v6Call.
-        // Do NOT catch the blocking request silently — a swallowed auth error
-        // would always default to "enabled" and mask the real problem.
-        const [summaryRes, blockingRes] = await Promise.all([
-          client.get<{
-            queries: {
-              total: number;
-              blocked: number;
-              percent_blocked: number;
-              forwarded?: number;
-              cached?: number;
-            };
-            clients: { active: number; total: number };
-            gravity: { domains_being_blocked: number; last_update?: number };
-          }>("/api/stats/summary"),
-          client.get<{ blocking: "enabled" | "disabled" }>("/api/dns/blocking"),
-        ]);
-        const d = summaryRes.data;
-        return {
-          status:
-            blockingRes.data.blocking === "enabled" ? "enabled" : "disabled",
-          dns_queries_today: d.queries.total,
-          ads_blocked_today: d.queries.blocked,
-          ads_percentage_today: d.queries.percent_blocked,
-          domains_being_blocked: d.gravity.domains_being_blocked,
-          unique_clients: d.clients.active,
-          queries_cached: d.queries.cached,
-          queries_forwarded: d.queries.forwarded,
-          ...(d.gravity.last_update != null && {
-            gravity_last_updated: {
-              absolute: d.gravity.last_update,
-              relative: { days: 0, hours: 0, minutes: 0 },
-            },
-          }),
-        } as PiholeSummary;
-      });
-    }
-    // v5: ?summary does NOT include a blocking status field — fetch ?status
-    // in parallel and merge so summaryData.status is always accurate.
-    const client = v5Client(instance);
-    const [summaryRes, statusRes] = await Promise.all([
-      client.get<PiholeSummary>("/admin/api.php", { params: { summary: "" } }),
-      client.get<{ status: BlockingStatus }>("/admin/api.php", {
-        params: { status: "" },
-      }),
-    ]);
-    return { ...summaryRes.data, status: statusRes.data.status };
+    return v6Call(instance, fetchSummary);
   },
 
   async getStatus(
     instance: PiholeInstance,
   ): Promise<{ status: BlockingStatus }> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{ blocking: "enabled" | "disabled" }>(
-          "/api/dns/blocking",
-        );
-        return { status: data.blocking === "enabled" ? "enabled" : "disabled" };
-      });
-    }
-    const { data } = await v5Client(instance).get<{ status: BlockingStatus }>(
-      "/admin/api.php",
-      { params: { status: "" } },
-    );
-    return data;
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get("/api/dns/blocking");
+      return { status: expectBlocking(data) };
+    });
   },
 
   async enableBlocking(
     instance: PiholeInstance,
   ): Promise<{ status: BlockingStatus }> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        // POST returns { blocking: "enabled"|"disabled", timer: null }
-        const { data } = await client.post<{
-          blocking: "enabled" | "disabled";
-        }>("/api/dns/blocking", { blocking: true });
-        return { status: data.blocking === "enabled" ? "enabled" : "disabled" };
+    return v6Call(instance, async (client) => {
+      const { data } = await client.post("/api/dns/blocking", {
+        blocking: true,
       });
-    }
-    const { data } = await v5Client(instance).get<{ status: BlockingStatus }>(
-      "/admin/api.php",
-      { params: { enable: "" } },
-    );
-    return data;
+      return { status: expectBlocking(data) };
+    });
   },
 
   async disableBlocking(
     instance: PiholeInstance,
     seconds = 0,
   ): Promise<{ status: BlockingStatus }> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const body: Record<string, unknown> = { blocking: false };
-        if (seconds > 0) body.timer = seconds;
-        // POST returns { blocking: "enabled"|"disabled", timer: null }
-        const { data } = await client.post<{
-          blocking: "enabled" | "disabled";
-        }>("/api/dns/blocking", body);
-        return { status: data.blocking === "enabled" ? "enabled" : "disabled" };
-      });
-    }
-    const { data } = await v5Client(instance).get<{ status: BlockingStatus }>(
-      "/admin/api.php",
-      { params: { disable: seconds } },
-    );
-    return data;
+    return v6Call(instance, async (client) => {
+      const body: Record<string, unknown> = { blocking: false };
+      if (seconds > 0) body.timer = seconds;
+      const { data } = await client.post("/api/dns/blocking", body);
+      return { status: expectBlocking(data) };
+    });
   },
 
   async getQueryLog(
     instance: PiholeInstance,
     count = 100,
   ): Promise<QueryEntry[]> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          queries?: Array<{
-            time: number;
-            type: string;
-            domain: string;
-            status: string;
-            client: { ip: string };
-          }>;
-        }>("/api/queries", { params: { max_results: count } });
-        return (data.queries ?? []).map((q) => ({
-          timestamp: Math.round(q.time * 1000),
-          type: q.type,
-          domain: q.domain,
-          client: q.client?.ip ?? "",
-          statusCode: 0,
-          status: v6QueryStatus(q.status),
-          rawStatus: q.status,
-        }));
-      });
-    }
-    const { data } = await v5Client(instance).get<{ data?: unknown[][] }>(
-      "/admin/api.php",
-      { params: { getAllQueries: count } },
-    );
-    return (data.data ?? []).map(PiholeApiService._parseQueryEntry);
-  },
-
-  _parseQueryEntry(raw: unknown[]): QueryEntry {
-    const code = parseInt(String(raw[4]), 10);
-    return {
-      timestamp: parseInt(String(raw[0]), 10) * 1000,
-      type: String(raw[1]),
-      domain: String(raw[2]),
-      client: String(raw[3]),
-      statusCode: code,
-      status: STATUS_MAP[code] ?? "unknown",
-    };
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{ queries?: unknown }>(
+        "/api/queries",
+        { params: { length: count } },
+      );
+      return expectArray<{
+        time: number;
+        type: string;
+        domain: string;
+        status: string;
+        client: { ip: string };
+      }>(data?.queries, "query log").map((q) => ({
+        timestamp: Math.round(q.time * 1000),
+        type: q.type,
+        domain: q.domain,
+        client: q.client?.ip ?? "",
+        statusCode: 0,
+        status: v6QueryStatus(q.status),
+        rawStatus: q.status,
+      }));
+    });
   },
 
   async getTopDomains(
     instance: PiholeInstance,
     count = 10,
   ): Promise<TopDomainsResult> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        // Fetch allowed domains and blocked domains separately or via combined params if supported
-        const [allowedRes, blockedRes] = await Promise.all([
-          client.get<{ domains?: any }>("/api/stats/top_domains", {
-            params: { count, blocked: false },
-          }),
-          client.get<{ domains?: any }>("/api/stats/top_domains", {
-            params: { count, blocked: true },
-          }),
-        ]);
+    return v6Call(instance, async (client) => {
+      // Fetch allowed domains and blocked domains separately or via combined params if supported
+      const [allowedRes, blockedRes] = await Promise.all([
+        client.get<{ domains?: any }>("/api/stats/top_domains", {
+          params: { count, blocked: false },
+        }),
+        client.get<{ domains?: any }>("/api/stats/top_domains", {
+          params: { count, blocked: true },
+        }),
+      ]);
 
-        const toMap = (arr: any): TopDomainsMap => {
-          const map: TopDomainsMap = {};
-          if (!arr) return map;
+      const toMap = (arr: any): TopDomainsMap => {
+        const map: TopDomainsMap = {};
+        if (!arr) return map;
 
-          if (Array.isArray(arr)) {
-            for (const item of arr) {
-              if (item?.domain) {
-                map[item.domain] = item.count;
-              }
+        if (Array.isArray(arr)) {
+          for (const item of arr) {
+            if (item?.domain) {
+              map[item.domain] = item.count;
             }
-            return map;
           }
-
-          if (typeof arr === "object") {
-            return arr as TopDomainsMap;
-          }
-
           return map;
-        };
+        }
 
-        return {
-          topDomains: toMap(allowedRes.data.domains),
-          topBlocked: toMap(blockedRes.data.domains),
-        };
-      });
-    }
+        if (typeof arr === "object") {
+          return arr as TopDomainsMap;
+        }
 
-    // v5 Legacy API Fallback
-    const { data } = await v5Client(instance).get<{
-      top_queries?: TopDomainsMap;
-      top_ads?: TopDomainsMap;
-    }>("/admin/api.php", { params: { topItems: count } });
+        return map;
+      };
 
-    return {
-      topDomains: data.top_queries ?? {},
-      topBlocked: data.top_ads ?? {},
-    };
+      return {
+        topDomains: toMap(allowedRes.data.domains),
+        topBlocked: toMap(blockedRes.data.domains),
+      };
+    });
   },
 
   async getTopClients(
     instance: PiholeInstance,
     count = 10,
   ): Promise<TopClientsMap> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          clients?: Array<{ ip: string; name?: string; count: number }>;
-        }>("/api/stats/top_clients", { params: { count } });
-        return Object.fromEntries(
-          (data.clients ?? []).map((c) => [c.name || c.ip, c.count]),
-        );
-      });
-    }
-    const { data } = await v5Client(instance).get<{
-      top_sources?: TopClientsMap;
-    }>("/admin/api.php", { params: { getQuerySources: count } });
-    return data.top_sources ?? {};
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{
+        clients?: Array<{ ip: string; name?: string; count: number }>;
+      }>("/api/stats/top_clients", { params: { count } });
+      return Object.fromEntries(
+        (data.clients ?? []).map((c) => [c.name || c.ip, c.count]),
+      );
+    });
   },
 
   async getOverTimeData(instance: PiholeInstance): Promise<OverTimeData> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          history?: Array<{
-            timestamp: number;
-            total: number;
-            blocked: number;
-          }>;
-        }>("/api/history");
-        const domains: Record<string, number> = {};
-        const ads: Record<string, number> = {};
-        for (const bucket of data.history ?? []) {
-          domains[String(bucket.timestamp)] = bucket.total;
-          ads[String(bucket.timestamp)] = bucket.blocked;
-        }
-        return { domains, ads };
-      });
-    }
-    const { data } = await v5Client(instance).get<{
-      domains_over_time?: Record<string, number>;
-      ads_over_time?: Record<string, number>;
-    }>("/admin/api.php", { params: { overTimeData10mins: "" } });
-    return {
-      domains: data.domains_over_time ?? {},
-      ads: data.ads_over_time ?? {},
-    };
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{
+        history?: Array<{
+          timestamp: number;
+          total: number;
+          blocked: number;
+        }>;
+      }>("/api/history");
+      const domains: Record<string, number> = {};
+      const ads: Record<string, number> = {};
+      for (const bucket of data.history ?? []) {
+        domains[String(bucket.timestamp)] = bucket.total;
+        ads[String(bucket.timestamp)] = bucket.blocked;
+      }
+      return { domains, ads };
+    });
   },
 
   async getAdlists(instance: PiholeInstance): Promise<Adlist[]> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          lists?: Array<{
-            id: number;
-            address: string;
-            enabled: boolean;
-            comment: string;
-            type?: string;
-            number?: number;
-          }>;
-        }>("/api/lists", { params: { type: "block" } });
-        return (data.lists ?? []).map((l) => ({
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{ lists?: unknown }>("/api/lists", {
+        params: { type: "block" },
+      });
+      return expectItems<{
+        id: number;
+        address: string;
+        enabled: boolean;
+        comment: string;
+        groups?: number[];
+        type?: string;
+        number?: number;
+      }>(data?.lists, "adlists", "address")
+        .filter((l) => !l.type || l.type === "block")
+        .map((l) => ({
           id: l.id,
           address: l.address,
           enabled: l.enabled ? 1 : 0,
           comment: l.comment ?? "",
+          groups: l.groups,
           number: l.number,
         }));
-      });
-    }
-    const { data } = await v5Client(instance).get<{ data?: Adlist[] }>(
-      "/admin/api.php",
-      { params: { list: "adlist" } },
-    );
-    return data.data ?? [];
+    });
   },
 
   async addAdlist(
     instance: PiholeInstance,
     url: string,
     comment = "",
+    enabled = true,
   ): Promise<void> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.post<{ error?: { message?: string } }>(
-          "/api/lists",
-          { address: url, comment, enabled: true },
-          { params: { type: "block" } },
-        );
-        if (data.error)
-          throw new Error(data.error.message ?? "Failed to add adlist");
-      });
-    }
-    const { data } = await v5Client(instance).post<{
-      success?: boolean;
-      message?: string;
-    }>("/admin/api.php", null, {
-      params: { list: "adlist", add: url, comment },
+    return v6Call(instance, async (client) => {
+      const { data } = await client.post(
+        "/api/lists",
+        { address: url, comment, enabled },
+        { params: { type: "block" } },
+      );
+      expectWritten(data, "Failed to add adlist");
     });
-    if (data.success === false)
-      throw new Error(data.message ?? "Failed to add adlist");
+  },
+
+  async updateAdlist(
+    instance: PiholeInstance,
+    url: string,
+    { comment, enabled, groups }: ListUpdate,
+  ): Promise<void> {
+    return v6Call(instance, async (client) => {
+      const { data } = await client.put(
+        `/api/lists/${encodeURIComponent(url)}`,
+        { comment, enabled, groups },
+        { params: { type: "block" } },
+      );
+      expectWritten(data, "Failed to update adlist");
+    });
   },
 
   async removeAdlist(instance: PiholeInstance, url: string): Promise<void> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data: list } = await client.get<{
-          lists?: Array<{ id: number; address: string }>;
-        }>("/api/lists", { params: { type: "block" } });
-        const found = list.lists?.find((l) => l.address === url);
-        if (!found) throw new Error("Adlist not found");
-        await client.delete(`/api/lists/${found.id}`);
-      });
-    }
-    const { data } = await v5Client(instance).post<{
-      success?: boolean;
-      message?: string;
-    }>("/admin/api.php", null, { params: { list: "adlist", sub: url } });
-    if (data.success === false)
-      throw new Error(data.message ?? "Failed to remove adlist");
+    return v6Call(instance, async (client) => {
+      const res = await client.delete(
+        `/api/lists/${encodeURIComponent(url)}`,
+        { params: { type: "block" } },
+      );
+      expectStatus(res, 204);
+    });
   },
 
   _v6ListType(listType: DomainListType): { type: string; kind: string } {
@@ -570,39 +577,36 @@ const PiholeApiService = {
     instance: PiholeInstance,
     listType: DomainListType,
   ): Promise<DomainEntry[]> {
-    if (instance.apiVersion === "v6") {
-      const { type, kind } = PiholeApiService._v6ListType(listType);
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          domains?: Array<{
-            id: number;
-            domain: string;
-            enabled: boolean;
-            comment: string;
-            type?: string;
-            kind?: string;
-          }>;
-        }>(`/api/domains/${type}/${kind}`);
-        // Pi-hole v6 ignores ?type and ?kind query params — use path segments
-        // instead. Filter client-side as a safety net in case the endpoint
-        // returns mixed results (e.g. regex entries alongside exact ones).
-        return (data.domains ?? [])
-          .filter(
-            (d) => (!d.type || d.type === type) && (!d.kind || d.kind === kind),
-          )
-          .map((d) => ({
-            id: d.id,
-            domain: d.domain,
-            enabled: d.enabled ? 1 : 0,
-            comment: d.comment ?? "",
-          }));
-      });
-    }
-    const { data } = await v5Client(instance).get<{ data?: DomainEntry[] }>(
-      "/admin/api.php",
-      { params: { list: listType } },
-    );
-    return data.data ?? [];
+    const { type, kind } = PiholeApiService._v6ListType(listType);
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{ domains?: unknown }>(
+        `/api/domains/${type}/${kind}`,
+      );
+      // Pi-hole v6 ignores ?type and ?kind query params, so use path segments
+      // instead. Filter client-side as a safety net in case the endpoint
+      // returns mixed results (e.g. regex entries alongside exact ones).
+      return expectItems<{
+        id: number;
+        domain: string;
+        enabled: boolean;
+        comment: string;
+        groups?: number[];
+        type?: string;
+        kind?: string;
+        date_added?: number;
+      }>(data?.domains, "domain list", "domain")
+        .filter(
+          (d) => (!d.type || d.type === type) && (!d.kind || d.kind === kind),
+        )
+        .map((d) => ({
+          id: d.id,
+          domain: d.domain,
+          enabled: d.enabled ? 1 : 0,
+          comment: d.comment ?? "",
+          groups: d.groups,
+          date_added: d.date_added,
+        }));
+    });
   },
 
   async addToList(
@@ -610,26 +614,33 @@ const PiholeApiService = {
     listType: DomainListType,
     domain: string,
     comment = "",
+    enabled = true,
   ): Promise<void> {
-    if (instance.apiVersion === "v6") {
-      const { type, kind } = PiholeApiService._v6ListType(listType);
-      return v6Call(instance, async (client) => {
-        const { data } = await client.post<{ error?: { message?: string } }>(
-          `/api/domains/${type}/${kind}`,
-          { domain, comment, enabled: true },
-        );
-        if (data.error)
-          throw new Error(data.error.message ?? "Failed to add domain");
+    const { type, kind } = PiholeApiService._v6ListType(listType);
+    return v6Call(instance, async (client) => {
+      const { data } = await client.post(`/api/domains/${type}/${kind}`, {
+        domain,
+        comment,
+        enabled,
       });
-    }
-    const { data } = await v5Client(instance).post<{
-      success?: boolean;
-      message?: string;
-    }>("/admin/api.php", null, {
-      params: { list: listType, add: domain, comment },
+      expectWritten(data, "Failed to add domain");
     });
-    if (data.success === false)
-      throw new Error(data.message ?? "Failed to add domain");
+  },
+
+  async updateListEntry(
+    instance: PiholeInstance,
+    listType: DomainListType,
+    domain: string,
+    { comment, enabled, groups }: ListUpdate,
+  ): Promise<void> {
+    const { type, kind } = PiholeApiService._v6ListType(listType);
+    return v6Call(instance, async (client) => {
+      const { data } = await client.put(
+        `/api/domains/${type}/${kind}/${encodeURIComponent(domain)}`,
+        { comment, enabled, groups },
+      );
+      expectWritten(data, "Failed to update domain");
+    });
   },
 
   async removeFromList(
@@ -637,76 +648,84 @@ const PiholeApiService = {
     listType: DomainListType,
     domain: string,
   ): Promise<void> {
-    if (instance.apiVersion === "v6") {
-      const { type, kind } = PiholeApiService._v6ListType(listType);
-      return v6Call(instance, async (client) => {
-        await client.delete(
-          `/api/domains/${type}/${kind}/${encodeURIComponent(domain)}`,
-        );
-      });
-    }
-    const { data } = await v5Client(instance).post<{
-      success?: boolean;
-      message?: string;
-    }>("/admin/api.php", null, { params: { list: listType, sub: domain } });
-    if (data.success === false)
-      throw new Error(data.message ?? "Failed to remove domain");
+    const { type, kind } = PiholeApiService._v6ListType(listType);
+    return v6Call(instance, async (client) => {
+      const res = await client.delete(
+        `/api/domains/${type}/${kind}/${encodeURIComponent(domain)}`,
+      );
+      expectStatus(res, 204);
+    });
+  },
+
+  async getLocalDns(instance: PiholeInstance): Promise<string[]> {
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{
+        config?: { dns?: { hosts?: unknown } };
+      }>("/api/config/dns/hosts");
+      const lines = expectArray<unknown>(
+        data?.config?.dns?.hosts,
+        "local DNS records",
+      );
+      if (!lines.every((l) => typeof l === "string" && /\S\s+\S/.test(l)))
+        throw new Error("Unexpected response from Pi-hole (local DNS records)");
+      return lines as string[];
+    });
+  },
+
+  async addLocalDns(instance: PiholeInstance, line: string): Promise<void> {
+    return v6Call(instance, async (client) => {
+      expectStatus(await client.put(dnsHostPath(line)), 201);
+    });
+  },
+
+  async removeLocalDns(instance: PiholeInstance, line: string): Promise<void> {
+    return v6Call(instance, async (client) => {
+      expectStatus(await client.delete(dnsHostPath(line)), 204);
+    });
   },
 
   async updateGravity(instance: PiholeInstance): Promise<void> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        // Pi-hole v6 streams gravity progress as text/event-stream (SSE).
-        // Using responseType:'text' + decompress:false prevents Axios from
-        // stalling while waiting for a JSON body that never arrives, and
-        // avoids decompression errors on the chunked SSE stream.
-        await client.post("/api/action/gravity", null, {
-          responseType: "text",
-          decompress: false,
-          // Give gravity enough time to finish on slow hardware (Pi Zero etc.)
-          timeout: 120_000,
-        });
+    return v6Call(instance, async (client) => {
+      // Pi-hole v6 streams gravity progress as text/event-stream (SSE).
+      // Using responseType:'text' + decompress:false prevents Axios from
+      // stalling while waiting for a JSON body that never arrives, and
+      // avoids decompression errors on the chunked SSE stream.
+      await client.post("/api/action/gravity", null, {
+        responseType: "text",
+        decompress: false,
+        // Give gravity enough time to finish on slow hardware (Pi Zero etc.)
+        timeout: 120_000,
       });
-    }
-    await v5Client(instance).get("/admin/api.php", {
-      params: { updateGravity: "" },
     });
   },
 
   async getVersions(instance: PiholeInstance): Promise<PiholeVersions> {
-    if (instance.apiVersion === "v6") {
-      return v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          version?: {
-            core?: { local?: { version?: string }; tag?: string };
-            FTL?: { local?: { version?: string }; tag?: string };
-            web?: { local?: { version?: string }; tag?: string };
-          };
-        }>("/api/info/version");
-        return {
-          core_current:
-            data.version?.core?.local?.version ?? data.version?.core?.tag,
-          FTL_current:
-            data.version?.FTL?.local?.version ?? data.version?.FTL?.tag,
-          web_current:
-            data.version?.web?.local?.version ?? data.version?.web?.tag,
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{
+        version?: {
+          core?: { local?: { version?: string }; tag?: string };
+          FTL?: { local?: { version?: string }; tag?: string };
+          web?: { local?: { version?: string }; tag?: string };
         };
-      });
-    }
-    const { data } = await v5Client(instance).get<PiholeVersions>(
-      "/admin/api.php",
-      { params: { versions: "" } },
-    );
-    return data;
+      }>("/api/info/version");
+      return {
+        core_current:
+          data.version?.core?.local?.version ?? data.version?.core?.tag,
+        FTL_current:
+          data.version?.FTL?.local?.version ?? data.version?.FTL?.tag,
+        web_current:
+          data.version?.web?.local?.version ?? data.version?.web?.tag,
+      };
+    });
   },
 
   async getSystemInfo(
     instance: PiholeInstance,
   ): Promise<Record<string, string>> {
-    if (instance.apiVersion === "v6") {
-      try {
-        return await v6Call(instance, async (client) => {
-          const { data } = await client.get<{
+    try {
+      return await v6Call(instance, async (client) => {
+        const [{ data }, sensors] = await Promise.all([
+          client.get<{
             system?: {
               uptime?: number;
               cpu?: {
@@ -717,48 +736,42 @@ const PiholeApiService = {
               memory?: {
                 ram?: { total?: number; used?: number; "%used"?: number };
               };
-              sensors?: Array<{ name: string; value: number; prefix: string }>;
               hostname?: string;
             };
-          }>("/api/info/system");
-          const sys = data.system;
-          if (!sys) return {};
-          const cpuPercent = sys.cpu?.["%cpu"] ?? sys.cpu?.load?.percent?.[0];
-          const tempSensor =
-            sys.sensors?.find(
-              (s) => s.name.toLowerCase().includes("cpu") && s.prefix === "°C",
-            ) ?? sys.sensors?.find((s) => s.prefix === "°C");
-          const memPercent = sys.memory?.ram?.["%used"];
+          }>("/api/info/system"),
+          client
+            .get<{
+              sensors?: { cpu_temp?: number | null; unit?: string };
+            }>("/api/info/sensors")
+            .then((res) => res.data?.sensors)
+            .catch(() => undefined),
+        ]);
+        const sys = data.system;
+        if (!sys) return {};
+        const cpuPercent = sys.cpu?.["%cpu"] ?? sys.cpu?.load?.percent?.[0];
+        const memPercent = sys.memory?.ram?.["%used"];
 
-          return {
-            ...(cpuPercent != null && { cpu_percent: String(cpuPercent) }),
-            ...(tempSensor != null && { cpu_temp: String(tempSensor.value) }),
-            ...(sys.cpu?.nprocs != null && {
-              cpu_cores: String(sys.cpu.nprocs),
-            }),
-            ...(sys.memory?.ram?.total != null && {
-              mem_total: String(sys.memory.ram.total * 1024),
-            }),
-            ...(sys.memory?.ram?.used != null && {
-              mem_used: String(sys.memory.ram.used * 1024),
-            }),
-            ...(memPercent != null && {
-              mem_percent: String(memPercent.toFixed(1)),
-            }),
-            ...(sys.uptime != null && { uptime: String(sys.uptime) }),
-            ...(sys.hostname != null && { hostname: String(sys.hostname) }),
-          };
-        });
-      } catch {
-        return {};
-      }
-    }
-    try {
-      const { data } = await v5Client(instance).get<Record<string, string>>(
-        "/admin/api_FTL.php",
-        { params: { getSysInfo: "" } },
-      );
-      return data ?? {};
+        return {
+          ...(cpuPercent != null && { cpu_percent: String(cpuPercent) }),
+          ...(sensors?.cpu_temp != null && {
+            cpu_temp: String(toCelsius(sensors.cpu_temp, sensors.unit)),
+          }),
+          ...(sys.cpu?.nprocs != null && {
+            cpu_cores: String(sys.cpu.nprocs),
+          }),
+          ...(sys.memory?.ram?.total != null && {
+            mem_total: String(sys.memory.ram.total * 1024),
+          }),
+          ...(sys.memory?.ram?.used != null && {
+            mem_used: String(sys.memory.ram.used * 1024),
+          }),
+          ...(memPercent != null && {
+            mem_percent: String(memPercent.toFixed(1)),
+          }),
+          ...(sys.uptime != null && { uptime: String(sys.uptime) }),
+          ...(sys.hostname != null && { hostname: String(sys.hostname) }),
+        };
+      });
     } catch {
       return {};
     }
@@ -768,23 +781,34 @@ const PiholeApiService = {
     instance: PiholeInstance,
   ): Promise<ConnectionTestResult> {
     const start = Date.now();
+    let sid: string | undefined;
     try {
-      const data = await PiholeApiService.getSummary(instance);
+      sid = await login(instance);
+      await fetchSummary(
+        axios.create({
+          baseURL: baseURL(instance.url),
+          timeout: 10_000,
+          headers: { "X-FTL-SID": sid },
+        }),
+      );
       const latencyMs = Date.now() - start;
-      if (!data || data.status === undefined)
-        return {
-          ok: false,
-          message: "Connected but invalid response",
-          latencyMs,
-        };
       return { ok: true, message: "Connection successful", latencyMs };
     } catch (err) {
       const latencyMs = Date.now() - start;
-      const status = (err as any)?.response?.status;
-      if (instance.apiVersion === "v6" && (status === 401 || status === 403))
-        clearV6Session(instance.id);
       return { ok: false, message: errorMessage(err), latencyMs };
+    } finally {
+      if (sid) await logout(instance, sid);
     }
+  },
+
+  async endSession(instance: PiholeInstance): Promise<void> {
+    const sid = loadSession(instance);
+    sessionEpochs.set(instance.id, sessionEpoch(instance.id) + 1);
+    for (const key of pendingLogins.keys()) {
+      if (key.startsWith(keyPrefix(instance.id))) pendingLogins.delete(key);
+    }
+    dropSession(instance);
+    if (sid && !instance.legacyV5) await logout(instance, sid);
   },
 
   formatUptime(seconds: number | null): string | null {
@@ -806,8 +830,4 @@ const PiholeApiService = {
 };
 
 export default PiholeApiService;
-export { v5Client as _v5Client, v6Client as _v6Client, ensureV6Session };
-
-export function createClient(instance: PiholeInstance): AxiosInstance {
-  return instance.apiVersion === "v6" ? v6Client(instance) : v5Client(instance);
-}
+export { v6Client as _v6Client, ensureV6Session };

@@ -29,7 +29,7 @@ export interface QueryEntry {
   client: string;
   statusCode: number;
   status: QueryStatus;
-  /** v6 only: raw status string from Pi-hole, e.g. "GRAVITY", "FORWARDED", "CACHE_STALE" */
+  /** Raw status string from Pi-hole, e.g. "GRAVITY", "FORWARDED", "CACHE_STALE" */
   rawStatus?: string;
 }
 
@@ -49,6 +49,7 @@ export interface Adlist {
   address: string;
   enabled: number; // 0 | 1
   comment: string;
+  groups?: number[];
   number?: number; // domain count, may be absent
   date_added?: number;
 }
@@ -58,6 +59,7 @@ export interface DomainEntry {
   domain: string;
   enabled: number;
   comment: string;
+  groups?: number[];
   date_added?: number | null;
 }
 
@@ -82,11 +84,8 @@ export interface OverTimeData {
 
 export interface PiholeVersions {
   core_current?: string;
-  core_version?: string;
   FTL_current?: string;
-  FTL_version?: string;
   web_current?: string;
-  web_version?: string;
 }
 
 // ─── Connection Test ─────────────────────────────────────────────────────────

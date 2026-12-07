@@ -10,7 +10,11 @@
           placeholder="Search domains…"
           @input="onSearch(($event.target as HTMLInputElement).value)"
         />
-        <button class="btn btn-ghost btn-sm" @click="$emit('refresh')">
+        <button
+          class="btn btn-ghost btn-sm"
+          aria-label="Refresh list"
+          @click="$emit('refresh')"
+        >
           <ion-icon :icon="refreshOutline" />
         </button>
       </div>
@@ -27,7 +31,11 @@
         <span class="sort-pill-priority">{{ idx + 1 }}</span>
         {{ COLUMN_LABELS[level.col] ?? level.col }}
         {{ level.dir === "asc" ? "↑" : "↓" }}
-        <button class="sort-pill-remove" @click="onSortRemove(level.col)">
+        <button
+          class="sort-pill-remove"
+          :aria-label="`Remove ${level.col} sort`"
+          @click="onSortRemove(level.col)"
+        >
           ×
         </button>
       </span>
@@ -89,12 +97,14 @@
             <div class="flex gap-2">
               <button
                 class="btn btn-ghost btn-sm btn-icon"
+                :aria-label="`Copy ${entry.domain}`"
                 @click="$emit('copy', entry.domain)"
               >
                 <ion-icon :icon="copyOutline" />
               </button>
               <button
                 class="btn btn-danger btn-sm btn-icon"
+                :aria-label="`Remove ${entry.domain}`"
                 @click="$emit('remove', entry.domain)"
               >
                 <ion-icon :icon="trashOutline" />

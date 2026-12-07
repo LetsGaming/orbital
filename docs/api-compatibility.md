@@ -2,74 +2,36 @@
 
 ## Supported Versions
 
-| Feature | v5 | v6 |
-|---|---|---|
-| Summary / status | ✅ | ✅ |
-| Enable / disable blocking | ✅ | ✅ |
-| Timed disable | ✅ | ✅ |
-| Query log | ✅ | ✅ |
-| Adlist management | ✅ | ✅ |
-| Blacklist / whitelist | ✅ | ✅ |
-| Regex lists | ✅ | ✅ |
-| Over-time chart data | ✅ | ✅ |
-| Top domains / clients | ✅ | ✅ |
-| Version info | ✅ | ✅ |
-| Gravity update | ✅ | ✅ |
-| System info (hardware) | ✅ partial | ✅ partial |
+Orbital supports Pi-hole **v6** only. Pi-hole v5 is not supported. Stored v5 entries are flagged and send nothing.
 
-## API Architecture Differences
+## Authentication
 
-### v5
-- **Base path**: `/admin/api.php`
-- **Auth**: `?auth=<hex-token>` appended to every request
-- **Token**: Pi-hole admin → Settings → API / Web Interface → Show API token
-- **All operations**: GET/POST to the same endpoint with `?param=value` selectors
+Orbital sends the web password to `POST /api/auth` and gets a session ID. It sends the ID in the `X-FTL-SID` header.
 
-### v6
-- **Base path**: `/api`
-- **Auth**: Session-based — POST `/api/auth` with your web password → get `X-FTL-SID` session token, sent as a header on subsequent requests. Sessions are cached in memory and refreshed automatically on 401.
-- **Password**: Your Pi-hole web UI login password (Settings → General → Change password)
-- **Endpoints**: RESTful — separate paths per resource
+- The session ID is kept in `sessionStorage` and bound to the instance URL.
+- When Pi-hole rejects it with status 401, Orbital logs in again once.
+- Editing the URL or password, or removing the instance, ends the session.
+- A connection test uses its own session and ends it afterwards.
 
-### Selecting the Version
+## Endpoints
 
-When adding a Pi-hole instance in Settings, choose **v5** or **v6** to match your Pi-hole version:
-- Pi-hole 5.x → **v5** (API token, hex string)
-- Pi-hole 6.x → **v6** (web password)
+| Operation | Request |
+|---|---|
+| Login, logout | `POST /api/auth`, `DELETE /api/auth` |
+| Summary | `GET /api/stats/summary` |
+| Blocking status and switch | `GET /api/dns/blocking`, `POST /api/dns/blocking` |
+| Query log | `GET /api/queries?length=N` |
+| Top domains | `GET /api/stats/top_domains` |
+| Top clients | `GET /api/stats/top_clients` |
+| History | `GET /api/history` |
+| Adlists | `GET /api/lists?type=block`, `POST /api/lists?type=block` |
+| Change or remove an adlist | `PUT` or `DELETE /api/lists/{address}?type=block` |
+| Domain lists | `GET` and `POST /api/domains/{type}/{kind}` |
+| Change or remove a domain | `PUT` or `DELETE /api/domains/{type}/{kind}/{domain}` |
+| Local DNS records | `GET /api/config/dns/hosts`, `PUT` or `DELETE /api/config/dns/hosts/{line}` |
+| Gravity update | `POST /api/action/gravity` |
+| System, sensors, versions | `GET /api/info/system`, `/api/info/sensors`, `/api/info/version` |
 
-The form label changes automatically: **"API Token"** for v5, **"Web Password"** for v6.
+`{type}` is `allow` or `deny`. `{kind}` is `exact` or `regex`. Path values are URL encoded.
 
-## v6 Endpoint Mapping
-
-| Operation | v5 | v6 |
-|---|---|---|
-| Auth | `?auth=TOKEN` on every call | `POST /api/auth {password}` → `X-FTL-SID` |
-| Summary stats | `?summary` | `GET /api/stats/summary` |
-| Blocking status | `?status` | `GET /api/dns/blocking` |
-| Enable blocking | `?enable` | `POST /api/dns/blocking {blocking:true}` |
-| Disable blocking | `?disable=N` | `POST /api/dns/blocking {blocking:false,timer:N}` |
-| Query log | `?getAllQueries=N` | `GET /api/queries?max_results=N` |
-| Top domains | `?topItems=N` | `GET /api/stats/top_domains?count=N` |
-| Top clients | `?getQuerySources=N` | `GET /api/stats/top_clients?count=N` |
-| Over-time data | `?overTimeData10mins` | `GET /api/history` |
-| Adlists | `?list=adlist` | `GET /api/lists?type=block` |
-| Add adlist | POST `?list=adlist&add=URL` | `POST /api/lists` |
-| Remove adlist | POST `?list=adlist&sub=URL` | `DELETE /api/lists/{id}` |
-| Blacklist | `?list=black` | `GET /api/domains?type=deny&kind=exact` |
-| Whitelist | `?list=white` | `GET /api/domains?type=allow&kind=exact` |
-| Regex blacklist | `?list=regex_black` | `GET /api/domains?type=deny&kind=regex` |
-| Versions | `?versions` | `GET /api/version` |
-| Gravity update | `?updateGravity` | `POST /api/action/gravity` |
-| System info | `api_FTL.php?getSysInfo` | `GET /api/system/info` |
-
-## Hardware Data
-
-- **v5**: undocumented `api_FTL.php?getSysInfo` endpoint
-- **v6**: `GET /api/system/info`
-
-Both degrade gracefully when fields are unavailable (VMs, containers). The UI hides null sections automatically.
-
-## Rate Limits
-
-Pi-hole has no documented rate limits, but the API is single-threaded.
-Avoid polling intervals below 15 seconds on constrained hardware (Pi Zero, etc.).
+Requests time out after 10 seconds. A gravity update has 120 seconds.

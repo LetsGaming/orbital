@@ -101,7 +101,11 @@
                   />
                   {{ isGravityLoading ? "Updating..." : "Update Gravity" }}
                 </button>
-                <button class="btn btn-ghost btn-sm" @click="loadAdlists">
+                <button
+                  class="btn btn-ghost btn-sm"
+                  aria-label="Refresh adlists"
+                  @click="loadAdlists"
+                >
                   <ion-icon :icon="refreshOutline" />
                 </button>
               </div>
@@ -121,6 +125,7 @@
                 {{ level.dir === "asc" ? "↑" : "↓" }}
                 <button
                   class="sort-pill-remove"
+                  :aria-label="`Remove ${level.col} sort`"
                   @click="onAdlistSortRemove(level.col)"
                 >
                   ×
@@ -193,6 +198,7 @@
                       <button
                         class="btn btn-ghost btn-sm btn-icon"
                         title="Copy"
+                        :aria-label="`Copy ${list.address}`"
                         @click="copyToClipboard(list.address)"
                       >
                         <ion-icon :icon="copyOutline" />
@@ -200,7 +206,8 @@
                       <button
                         class="btn btn-danger btn-sm btn-icon"
                         title="Remove"
-                        @click="removeAdlist(list.address)"
+                        :aria-label="`Remove ${list.address}`"
+                        @click="askRemove('adlists', list.address)"
                       >
                         <ion-icon :icon="trashOutline" />
                       </button>
@@ -236,18 +243,26 @@
             :entries="domainList"
             :loading="isLoading"
             @refresh="loadDomainList"
-            @remove="removeDomain"
+            @remove="(domain: string) => askRemove(activeTab, domain)"
             @copy="copyToClipboard"
           />
         </template>
       </template>
     </ion-content>
+
+    <ion-alert
+      :is-open="pendingRemove !== null"
+      header="Remove Entry"
+      :message="removeMessage"
+      :buttons="removeButtons"
+      @did-dismiss="pendingRemove = null"
+    />
   </ion-page>
 </template>
 
 <script lang="ts">
 import { defineComponent, markRaw } from "vue";
-import { IonPage, IonContent, IonIcon } from "@ionic/vue";
+import { IonPage, IonContent, IonIcon, IonAlert } from "@ionic/vue";
 import {
   shieldOutline,
   addOutline,
@@ -273,6 +288,7 @@ import { useMultiSort } from "@/composables/useMultiSort";
 import type { MultiSort } from "@/composables/useMultiSort";
 import PiholeApiService from "@/services/piholeApi";
 import type { Adlist, DomainEntry, DomainListType } from "@/types/api";
+import type { PiholeInstance } from "@/types/instance";
 
 const LIST_TABS = [
   { key: "adlists", label: "Adlists" },
@@ -282,7 +298,6 @@ const LIST_TABS = [
   { key: "regex_white", label: "Regex Allow" },
 ] as const;
 
-// Static fallbacks
 const STATIC_SUGGESTED = [
   {
     name: "StevenBlack",
@@ -313,6 +328,7 @@ export default defineComponent({
     IonPage,
     IonContent,
     IonIcon,
+    IonAlert,
     PageHeader,
     EmptyState,
     SortableHeader,
@@ -336,8 +352,18 @@ export default defineComponent({
       newAdlistUrl: "" as string,
       newAdlistComment: "" as string,
       counts: {} as Record<string, number>,
+      loadSeq: 0 as number,
+      pendingRemove: null as {
+        instance: PiholeInstance;
+        tab: string;
+        value: string;
+      } | null,
+      removeButtons: [] as {
+        text: string;
+        role: string;
+        handler?: () => void;
+      }[],
       adlistSort: markRaw(useMultiSort()) as MultiSort,
-      dynamicSuggested: [] as Array<{ name: string; url: string }>,
       ADLIST_LABELS,
       LIST_TABS,
       copyToClipboard,
@@ -364,6 +390,12 @@ export default defineComponent({
     currentTabLabel(): string {
       return LIST_TABS.find((t) => t.key === this.activeTab)?.label ?? "";
     },
+    removeMessage(): string {
+      if (!this.pendingRemove) return "";
+      const { instance, tab, value } = this.pendingRemove;
+      const list = LIST_TABS.find((t) => t.key === tab)?.label;
+      return `Remove '${value}' from ${list} on ${instance.name}? This cannot be undone.`;
+    },
     domainPlaceholder(): string {
       return this.activeTab.includes("regex")
         ? "e.g. .*\\.ads\\..*"
@@ -377,12 +409,57 @@ export default defineComponent({
       const existingUrls = new Set(
         this.rawAdlists.map((a) => a.address.toLowerCase()),
       );
-      const allSuggestions = [...STATIC_SUGGESTED, ...this.dynamicSuggested];
-
-      return allSuggestions.filter(
+      return STATIC_SUGGESTED.filter(
         (s) => !existingUrls.has(s.url.toLowerCase()),
       );
     },
+  },
+
+  watch: {
+    "instanceStore.instances"() {
+      if (this.currentInstance) return;
+      const next =
+        this.instanceStore.activeInstanceId ??
+        this.instanceStore.instances[0]?.id;
+      if (next) this.selectInstance(next);
+    },
+  },
+
+  created() {
+    this.removeButtons = [
+      { text: "Cancel", role: "cancel" },
+      {
+        text: "Remove",
+        role: "destructive",
+        handler: () => {
+          const pending = this.pendingRemove;
+          if (!pending) return;
+          this.pendingRemove = null;
+          const asked = pending.instance;
+          const instance = this.instanceStore.instances.find(
+            (i) => i.id === asked.id,
+          );
+          if (
+            !instance ||
+            instance.url !== asked.url ||
+            instance.apiToken !== asked.apiToken
+          ) {
+            useNotificationStore().error(
+              `Nothing removed: ${asked.name} was changed or removed`,
+            );
+            return;
+          }
+          if (pending.tab === "adlists")
+            void this.removeAdlist(pending.value, instance);
+          else
+            void this.removeDomain(
+              pending.value,
+              instance,
+              pending.tab as DomainListType,
+            );
+        },
+      },
+    ];
   },
 
   mounted() {
@@ -394,46 +471,9 @@ export default defineComponent({
     if (this.selectedInstanceId) {
       void this.loadAdlists();
     }
-    void this.fetchDynamicLists();
   },
 
   methods: {
-    /**
-     * Fetches popular lists using a CORS proxy to bypass browser restrictions
-     */
-    async fetchDynamicLists(): Promise<void> {
-      try {
-        // We use a CORS proxy because Firebog doesn't allow direct browser access
-        const targetUrl = "https://v.firebog.net/hosts/lists.php?type=nocross";
-        const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`;
-
-        const response = await fetch(proxyUrl);
-        if (!response.ok) throw new Error("Network response was not ok");
-
-        const text = await response.text();
-        const urls = text
-          .split("\n")
-          .filter((url) => url.trim().startsWith("http"));
-
-        // Take a slice and format names for the UI
-        this.dynamicSuggested = urls.slice(0, 12).map((url) => {
-          // Extract a readable name from the URL
-          const parts = url
-            .replace("https://", "")
-            .replace("http://", "")
-            .split("/");
-          const name = parts[parts.length - 1] || parts[0];
-          return {
-            name: name.replace(".txt", "").replace(".hosts", ""),
-            url: url.trim(),
-          };
-        });
-      } catch (err) {
-        console.warn("Failed to fetch dynamic suggested lists via proxy", err);
-        // Fallback: The UI will just show STATIC_SUGGESTED via the computed property
-      }
-    },
-
     onAdlistSortChanged(): void {
       this.adlistSortKey = this.adlistSort.levels
         .map((l) => `${l.col}:${l.dir}`)
@@ -464,49 +504,68 @@ export default defineComponent({
 
     selectInstance(id: string): void {
       this.selectedInstanceId = id;
-      void this.loadAdlists();
+      this.rawAdlists = markRaw([]);
+      this.domainList = markRaw([]);
+      this.counts = {};
+      this.rebuildAdlists();
+      void this.reload();
     },
 
     switchTab(key: string): void {
       this.activeTab = key;
       this.domainSearch = "";
-      if (key === "adlists") void this.loadAdlists();
-      else void this.loadDomainList();
+      this.domainList = markRaw([]);
+      void this.reload();
+    },
+
+    reload(): Promise<void> {
+      return this.activeTab === "adlists"
+        ? this.loadAdlists()
+        : this.loadDomainList();
+    },
+
+    askRemove(tab: string, value: string): void {
+      if (!this.currentInstance) return;
+      this.pendingRemove = { instance: this.currentInstance, tab, value };
     },
 
     async loadAdlists(): Promise<void> {
       if (!this.currentInstance) return;
+      const seq = ++this.loadSeq;
       this.isLoading = true;
       try {
         const fetched = await PiholeApiService.getAdlists(this.currentInstance);
+        if (seq !== this.loadSeq) return;
         this.rawAdlists = markRaw(fetched);
         this.counts = { ...this.counts, adlists: fetched.length };
         this.rebuildAdlists();
       } catch (err) {
+        if (seq !== this.loadSeq) return;
         useNotificationStore().error(
           `Failed to load adlists: ${(err as Error).message}`,
         );
       } finally {
-        this.isLoading = false;
+        if (seq === this.loadSeq) this.isLoading = false;
       }
     },
 
     async loadDomainList(): Promise<void> {
       if (!this.currentInstance) return;
+      const seq = ++this.loadSeq;
+      const tab = this.activeTab as DomainListType;
       this.isLoading = true;
       try {
-        const raw = await PiholeApiService.getList(
-          this.currentInstance,
-          this.activeTab as DomainListType,
-        );
+        const raw = await PiholeApiService.getList(this.currentInstance, tab);
+        if (seq !== this.loadSeq) return;
         this.domainList = markRaw(raw);
-        this.counts = { ...this.counts, [this.activeTab]: raw.length };
+        this.counts = { ...this.counts, [tab]: raw.length };
       } catch (err) {
+        if (seq !== this.loadSeq) return;
         useNotificationStore().error(
           `Failed to load list: ${(err as Error).message}`,
         );
       } finally {
-        this.isLoading = false;
+        if (seq === this.loadSeq) this.isLoading = false;
       }
     },
 
@@ -521,18 +580,19 @@ export default defineComponent({
         useNotificationStore().success("Adlist added");
         this.newAdlistUrl = "";
         this.newAdlistComment = "";
-        await this.loadAdlists();
+        await this.reload();
       } catch (err) {
         useNotificationStore().error(`Failed: ${(err as Error).message}`);
       }
     },
 
-    async removeAdlist(url: string): Promise<void> {
-      if (!this.currentInstance) return;
+    async removeAdlist(url: string, asked?: PiholeInstance): Promise<void> {
+      const instance = asked ?? this.currentInstance;
+      if (!instance) return;
       try {
-        await PiholeApiService.removeAdlist(this.currentInstance, url);
+        await PiholeApiService.removeAdlist(instance, url);
         useNotificationStore().success("Adlist removed");
-        await this.loadAdlists();
+        await this.reload();
       } catch (err) {
         useNotificationStore().error(`Failed: ${(err as Error).message}`);
       }
@@ -540,6 +600,7 @@ export default defineComponent({
 
     async addDomain(domain: string, comment: string): Promise<void> {
       if (!this.currentInstance) return;
+      const label = this.currentTabLabel;
       try {
         await PiholeApiService.addToList(
           this.currentInstance,
@@ -547,25 +608,22 @@ export default defineComponent({
           domain,
           comment,
         );
-        useNotificationStore().success(
-          `Added to ${this.currentTabLabel}: ${domain}`,
-        );
-        await this.loadDomainList();
+        useNotificationStore().success(`Added to ${label}: ${domain}`);
+        await this.reload();
       } catch (err) {
         useNotificationStore().error(`Failed: ${(err as Error).message}`);
       }
     },
 
-    async removeDomain(domain: string): Promise<void> {
-      if (!this.currentInstance) return;
+    async removeDomain(
+      domain: string,
+      instance: PiholeInstance,
+      listType: DomainListType,
+    ): Promise<void> {
       try {
-        await PiholeApiService.removeFromList(
-          this.currentInstance,
-          this.activeTab as DomainListType,
-          domain,
-        );
+        await PiholeApiService.removeFromList(instance, listType, domain);
         useNotificationStore().success(`Removed: ${domain}`);
-        await this.loadDomainList();
+        await this.reload();
       } catch (err) {
         useNotificationStore().error(`Failed: ${(err as Error).message}`);
       }
@@ -577,7 +635,7 @@ export default defineComponent({
       try {
         await PiholeApiService.updateGravity(this.currentInstance);
         useNotificationStore().success(
-          "Gravity update triggered — running in background",
+          "Gravity update finished",
         );
       } catch (err) {
         useNotificationStore().error(`Failed: ${(err as Error).message}`);

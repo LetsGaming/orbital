@@ -3,10 +3,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import BlockListsView from "@/views/BlockListsView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
+import { useNotificationStore } from "@/stores/notificationStore";
 
 // vi.mock is hoisted — all mock data MUST be inlined here, not referencing outer consts
 vi.mock("@/services/piholeApi", () => ({
@@ -50,6 +51,7 @@ vi.mock("@/services/piholeApi", () => ({
     addToList: vi.fn().mockResolvedValue({ success: true }),
     removeFromList: vi.fn().mockResolvedValue({ success: true }),
     updateGravity: vi.fn().mockResolvedValue({}),
+    endSession: vi.fn(),
     errorMessage: (e: unknown) => (e as Error)?.message ?? "Error",
   },
 }));
@@ -91,6 +93,30 @@ const STUBS = {
   },
 };
 
+const fetchSpy = vi.fn(() =>
+  Promise.resolve({ ok: true, text: () => Promise.resolve("") }),
+);
+vi.stubGlobal("fetch", fetchSpy);
+
+async function mountWithTwo() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const store = useInstanceStore();
+  store.addInstance({ name: "A", url: "http://pi.a", apiToken: "tok" });
+  store.addInstance({ name: "B", url: "http://pi.b", apiToken: "tok" });
+  const w = mount(BlockListsView, {
+    global: { plugins: [pinia], stubs: STUBS },
+  });
+  await flushPromises();
+  return { w, store, a: store.instances[0], b: store.instances[1] };
+}
+
+type Button = { role: string; handler?: () => void };
+const confirmRemove = async (buttons: Button[]) => {
+  buttons.find((btn) => btn.role === "destructive")?.handler?.();
+  await flushPromises();
+};
+
 function createWrapper() {
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -100,6 +126,12 @@ function createWrapper() {
 describe("BlockListsView", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+  });
+
+  it("makes no fetch call on mount", async () => {
+    fetchSpy.mockClear();
+    await mountWithTwo();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("shows empty state when no instances configured", async () => {
@@ -115,7 +147,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await w.vm.$nextTick();
     expect(w.find(".instance-tabs").exists()).toBe(true);
@@ -130,7 +161,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const w = mount(BlockListsView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -148,7 +178,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const w = mount(BlockListsView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -169,7 +198,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     w.vm.switchTab("black");
@@ -183,13 +211,11 @@ describe("BlockListsView", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const idB = store.instances[1].id;
     w.vm.selectInstance(idB);
@@ -203,7 +229,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     w.vm.newAdlistUrl = "https://example.com/list.txt";
@@ -222,7 +247,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     await w.vm.removeAdlist("https://old.list/hosts.txt");
@@ -239,10 +263,118 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     await w.vm.triggerGravityUpdate();
     expect(PiholeApiService.updateGravity).toHaveBeenCalled();
+    expect(useNotificationStore().toasts.map((t) => t.message)).toContain(
+      "Gravity update finished",
+    );
+  });
+});
+
+describe("BlockListsView instance switching", () => {
+  it("loads the domain tab for the new instance and drops old rows", async () => {
+    const { w, b } = await mountWithTwo();
+    w.vm.switchTab("black");
+    await flushPromises();
+    expect(w.vm.domainList).toHaveLength(1);
+    vi.mocked(PiholeApiService.getList).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    w.vm.selectInstance(b.id);
+    expect(PiholeApiService.getList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: b.id }),
+      "black",
+    );
+    expect(w.vm.domainList).toHaveLength(0);
+    expect(w.vm.counts).toEqual({});
+  });
+
+  it("ignores a late response for the previous instance", async () => {
+    const { w, b } = await mountWithTwo();
+    let late!: (v: never[]) => void;
+    vi.mocked(PiholeApiService.getList)
+      .mockReturnValueOnce(new Promise((r) => (late = r)))
+      .mockResolvedValueOnce([]);
+    w.vm.switchTab("black");
+    w.vm.selectInstance(b.id);
+    await flushPromises();
+    late([{ id: 9, domain: "old.com" }] as never[]);
+    await flushPromises();
+    expect(w.vm.domainList).toHaveLength(0);
+    expect(w.vm.counts.black).toBe(0);
+    expect(w.vm.isLoading).toBe(false);
+  });
+
+  it("moves off an instance that was removed", async () => {
+    const { w, store, a, b } = await mountWithTwo();
+    store.removeInstance(a.id);
+    await flushPromises();
+    expect(w.vm.selectedInstanceId).toBe(b.id);
+  });
+});
+
+describe("BlockListsView removal confirmation", () => {
+  it("asks before removing an adlist", async () => {
+    const { w, a } = await mountWithTwo();
+    await w.find('button[aria-label^="Remove https"]').trigger("click");
+    expect(PiholeApiService.removeAdlist).not.toHaveBeenCalled();
+    expect(w.vm.pendingRemove).not.toBeNull();
+    await confirmRemove(w.vm.removeButtons);
+    expect(PiholeApiService.removeAdlist).toHaveBeenCalledWith(
+      expect.objectContaining({ id: a.id }),
+      "https://hosts.file/list.txt",
+    );
+  });
+
+  it("asks before removing a domain and keeps the asked target", async () => {
+    const { w, a, b } = await mountWithTwo();
+    w.vm.switchTab("black");
+    await flushPromises();
+    w.findComponent<typeof BlockListsView>(".domain-table").vm.$emit(
+      "remove",
+      "evil.com",
+    );
+    expect(PiholeApiService.removeFromList).not.toHaveBeenCalled();
+    w.vm.selectInstance(b.id);
+    await confirmRemove(w.vm.removeButtons);
+    expect(PiholeApiService.removeFromList).toHaveBeenCalledWith(
+      expect.objectContaining({ id: a.id }),
+      "black",
+      "evil.com",
+    );
+  });
+});
+
+describe("BlockListsView confirm safety", () => {
+  async function askOnBlacklist() {
+    const ctx = await mountWithTwo();
+    ctx.w.vm.switchTab("black");
+    await flushPromises();
+    ctx.w.vm.askRemove("black", "evil.com");
+    return ctx;
+  }
+
+  it("names entry, list and instance", async () => {
+    const { w } = await askOnBlacklist();
+    expect(w.vm.removeMessage).toBe(
+      "Remove 'evil.com' from Blacklist on A? This cannot be undone.",
+    );
+  });
+
+  it.each([
+    ["removed", null],
+    ["given a new url", { url: "http://other" }],
+    ["given a new password", { apiToken: "new" }],
+  ])("removes nothing when the instance was %s", async (_name, change) => {
+    const { w, store, a } = await askOnBlacklist();
+    if (change) store.updateInstance(a.id, change);
+    else store.removeInstance(a.id);
+    await confirmRemove(w.vm.removeButtons);
+    expect(PiholeApiService.removeFromList).not.toHaveBeenCalled();
+    expect(useNotificationStore().toasts.map((t) => t.message)).toContain(
+      "Nothing removed: A was changed or removed",
+    );
   });
 });

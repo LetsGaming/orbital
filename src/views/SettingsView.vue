@@ -47,9 +47,6 @@
                 <div class="instance-row-url text-mono text-muted text-sm">
                   {{ inst.url }}
                 </div>
-                <div class="text-xs text-muted mt-1">
-                  API {{ inst.apiVersion }}
-                </div>
               </div>
             </div>
             <div class="instance-row-actions">
@@ -113,10 +110,13 @@
             style="width: 180px"
             @change="save"
           >
-            <option :value="15000">15 seconds</option>
-            <option :value="30000">30 seconds</option>
-            <option :value="60000">1 minute</option>
-            <option :value="300000">5 minutes</option>
+            <option
+              v-for="option in SETTING_OPTIONS.pollInterval"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
           </select>
         </div>
         <div class="settings-form-group">
@@ -127,10 +127,13 @@
             style="width: 180px"
             @change="save"
           >
-            <option :value="3000">3 seconds</option>
-            <option :value="5000">5 seconds</option>
-            <option :value="10000">10 seconds</option>
-            <option :value="30000">30 seconds</option>
+            <option
+              v-for="option in SETTING_OPTIONS.logRefreshInterval"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
           </select>
         </div>
         <div class="settings-form-group">
@@ -141,11 +144,13 @@
             style="width: 180px"
             @change="save"
           >
-            <option :value="0">Indefinite</option>
-            <option :value="300">5 minutes</option>
-            <option :value="600">10 minutes</option>
-            <option :value="1800">30 minutes</option>
-            <option :value="3600">1 hour</option>
+            <option
+              v-for="option in SETTING_OPTIONS.defaultDisableDuration"
+              :key="option.value"
+              :value="option.value"
+            >
+              {{ option.label }}
+            </option>
           </select>
         </div>
       </div>
@@ -157,7 +162,8 @@
           <div>
             <div class="danger-title">Clear all data</div>
             <div class="text-muted text-sm">
-              Remove all instances and reset settings. Cannot be undone.
+              Remove all instances, end their sessions and reset settings. Cannot
+              be undone.
             </div>
           </div>
           <button class="btn btn-danger btn-sm" @click="clearAll">
@@ -203,11 +209,13 @@ import InstanceForm from "@/components/settings/InstanceForm.vue";
 
 import { useInstanceStore } from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
-import { useAppSettings } from "@/composables/useAppSettings";
+import {
+  useAppSettings,
+  SETTING_OPTIONS,
+} from "@/composables/useAppSettings";
+import { parseConfig, urlKey } from "@/services/configFile";
 import PiholeApiService from "@/services/piholeApi";
 import type { PiholeInstance, NewInstanceConfig } from "@/types/instance";
-
-const { settings, load, save } = useAppSettings();
 
 export default defineComponent({
   name: "SettingsView",
@@ -222,11 +230,14 @@ export default defineComponent({
   },
 
   data() {
+    const { settings, save, reset } = useAppSettings();
     return {
       instanceStore: useInstanceStore(),
       notifications: useNotificationStore(),
       settings,
       save,
+      reset,
+      SETTING_OPTIONS,
       showForm: false,
       editingInstance: null as PiholeInstance | null,
       showRemoveAlert: false,
@@ -260,10 +271,6 @@ export default defineComponent({
         },
       },
     ];
-  },
-
-  mounted() {
-    load();
   },
 
   methods: {
@@ -309,6 +316,12 @@ export default defineComponent({
     },
 
     exportConfig() {
+      if (
+        !confirm(
+          "The export file contains your Pi-hole passwords in plain text. Download it?",
+        )
+      )
+        return;
       const data = {
         version: 2,
         exportedAt: new Date().toISOString(),
@@ -334,19 +347,7 @@ export default defineComponent({
       const reader = new FileReader();
       reader.onload = (e) => {
         try {
-          const data = JSON.parse(e.target?.result as string);
-          if (!data.instances) throw new Error("Invalid config file");
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          data.instances.forEach((cfg: any) =>
-            this.instanceStore.addInstance(cfg),
-          );
-          if (data.settings) {
-            Object.assign(this.settings, data.settings);
-            this.save();
-          }
-          this.notifications.success(
-            `Imported ${data.instances.length} instances`,
-          );
+          this.applyConfig(e.target?.result as string);
         } catch (err) {
           this.notifications.error(`Import failed: ${(err as Error).message}`);
         }
@@ -355,11 +356,39 @@ export default defineComponent({
       (event.target as HTMLInputElement).value = "";
     },
 
+    applyConfig(text: string) {
+      const { instances, settings } = parseConfig(text);
+      const known = new Set(
+        this.instanceStore.instances.map((i) => urlKey(i.url)),
+      );
+      let added = 0;
+      for (const config of instances) {
+        const key = urlKey(config.url);
+        if (known.has(key)) continue;
+        known.add(key);
+        this.instanceStore.addInstance(config);
+        added++;
+      }
+      if (Object.keys(settings).length) {
+        Object.assign(this.settings, settings);
+        this.save();
+      }
+      const skipped = instances.length - added;
+      const plural = (n: number, word: string) =>
+        `${n} ${word}${n === 1 ? "" : "s"}`;
+      this.notifications.success(
+        `Imported ${plural(added, "instance")}` +
+          (skipped ? `, skipped ${plural(skipped, "duplicate")}` : ""),
+      );
+    },
+
     clearAll() {
       if (!confirm("Clear ALL data? This cannot be undone.")) return;
+      this.instanceStore.removeCorruptBackup();
       [...this.instanceStore.instances].forEach((i) =>
         this.instanceStore.removeInstance(i.id),
       );
+      this.reset();
       this.notifications.info("All data cleared");
     },
   },

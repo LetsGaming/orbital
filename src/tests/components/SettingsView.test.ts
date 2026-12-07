@@ -6,12 +6,15 @@
  * test, export/import hooks, app settings, danger zone.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import SettingsView from "@/views/SettingsView.vue";
+import InstanceForm from "@/components/settings/InstanceForm.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
+import { useAppSettings } from "@/composables/useAppSettings";
+import PiholeApiService from "@/services/piholeApi";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -21,6 +24,7 @@ vi.mock("@/services/piholeApi", () => ({
       message: "Connection successful",
       latencyMs: 12,
     }),
+    endSession: vi.fn(),
     errorMessage: (e: unknown) => (e as Error)?.message ?? "Error",
   },
 }));
@@ -50,6 +54,11 @@ const STUBS = {
   },
 };
 
+const STUBS_FORM = {
+  "ion-modal": { template: "<div><slot /></div>" },
+  "ion-icon": { template: "<span />" },
+};
+
 function createWrapper() {
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -59,6 +68,12 @@ function createWrapper() {
 describe("SettingsView", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    useAppSettings().reset();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   // ─── Empty state ──────────────────────────────────────────────────────────
@@ -87,7 +102,6 @@ describe("SettingsView", () => {
       name: "Existing",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.editingInstance = store.instances[0];
     w.vm.openAdd();
@@ -102,7 +116,6 @@ describe("SettingsView", () => {
       name: "My Pi",
       url: "http://pi.local",
       apiToken: "tok",
-      apiVersion: "v6",
     });
     const inst = store.instances[0];
     w.vm.openEdit(inst);
@@ -128,7 +141,6 @@ describe("SettingsView", () => {
         name: "New Pi",
         url: "http://new.pi",
         apiToken: "tok",
-        apiVersion: "v5",
       },
       null,
     );
@@ -143,7 +155,6 @@ describe("SettingsView", () => {
       name: "Old",
       url: "http://old.pi",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const id = store.instances[0].id;
     w.vm.handleSave(
@@ -151,7 +162,6 @@ describe("SettingsView", () => {
         name: "Updated",
         url: "http://old.pi",
         apiToken: "tok",
-        apiVersion: "v5",
       },
       id,
     );
@@ -162,7 +172,7 @@ describe("SettingsView", () => {
     const w = createWrapper();
     w.vm.showForm = true;
     w.vm.handleSave(
-      { name: "Pi", url: "http://pi.hole", apiToken: "tok", apiVersion: "v5" },
+      { name: "Pi", url: "http://pi.hole", apiToken: "tok" },
       null,
     );
     expect(w.vm.showForm).toBe(false);
@@ -173,7 +183,7 @@ describe("SettingsView", () => {
     const notif = useNotificationStore();
     const spy = vi.spyOn(notif, "success");
     w.vm.handleSave(
-      { name: "Pi X", url: "http://pi.x", apiToken: "tok", apiVersion: "v5" },
+      { name: "Pi X", url: "http://pi.x", apiToken: "tok" },
       null,
     );
     expect(spy).toHaveBeenCalled();
@@ -187,7 +197,6 @@ describe("SettingsView", () => {
       name: "To Remove",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const inst = store.instances[0];
     w.vm.confirmRemove(inst);
@@ -203,7 +212,6 @@ describe("SettingsView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const notif = useNotificationStore();
     const spy = vi.spyOn(notif, "success");
@@ -236,16 +244,14 @@ describe("SettingsView", () => {
       name: "A",
       url: "http://a.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://b.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     // Mock confirm to return true
-    vi.spyOn(globalThis, "confirm").mockReturnValue(true);
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
     w.vm.clearAll();
     expect(store.instances).toHaveLength(0);
   });
@@ -257,10 +263,165 @@ describe("SettingsView", () => {
       name: "Keep",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
-    vi.spyOn(globalThis, "confirm").mockReturnValue(false);
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(false));
     w.vm.clearAll();
     expect(store.instances).toHaveLength(1);
   });
+
+  // ─── InstanceForm ─────────────────────────────────────────────────────────
+  it("InstanceForm does not offer a legacy token for reuse", () => {
+    const w = mount(InstanceForm, {
+      props: {
+        isOpen: true,
+        editing: {
+          id: "a",
+          name: "A",
+          url: "http://a",
+          apiToken: "v5-token",
+          legacyV5: true,
+          status: "offline" as const,
+          addedAt: "",
+        },
+      },
+      global: { stubs: STUBS_FORM },
+    });
+    const password = w.find('input[type="password"]');
+    expect((password.element as HTMLInputElement).value).toBe("");
+  });
+
+  // ─── importConfig ─────────────────────────────────────────────────────────
+  it("importConfig flags v5 and unversioned entries as legacy", async () => {
+    const w = createWrapper();
+    const store = useInstanceStore();
+    const entry = (name: string, extra: Record<string, unknown>) => ({
+      name,
+      url: `http://${name}.local`,
+      apiToken: "tok",
+      ...extra,
+    });
+    const file = new File(
+      [
+        JSON.stringify({
+          instances: [
+            entry("old", { apiVersion: "v5" }),
+            entry("unversioned", {}),
+            entry("six", { apiVersion: "v6" }),
+            entry("current", { legacyV5: false }),
+          ],
+        }),
+      ],
+      "config.json",
+    );
+    w.vm.importConfig({ target: { files: [file], value: "" } } as never);
+    await vi.waitFor(() => expect(store.instances).toHaveLength(4));
+    expect(store.instances.map((i) => i.legacyV5)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ]);
+  });
+
+  const importText = async (
+    w: ReturnType<typeof createWrapper>,
+    text: string,
+  ) => {
+    const notify = useNotificationStore();
+    const ok = vi.spyOn(notify, "success");
+    const fail = vi.spyOn(notify, "error");
+    const file = new File([text], "config.json");
+    w.vm.importConfig({ target: { files: [file], value: "" } } as never);
+    await vi.waitFor(() =>
+      expect(ok.mock.calls.length + fail.mock.calls.length).toBe(1),
+    );
+    return { ok, fail };
+  };
+
+  const six = (name: string, url: string) => ({
+    name,
+    url,
+    apiToken: "pw",
+    legacyV5: false,
+  });
+
+  it("one bad entry imports nothing", async () => {
+    const w = createWrapper();
+    const { fail } = await importText(
+      w,
+      JSON.stringify({
+        instances: [
+          six("good", "http://good.local"),
+          six("bad", "file:///etc/passwd"),
+        ],
+        settings: { pollInterval: 60000 },
+      }),
+    );
+    expect(fail).toHaveBeenCalledWith(
+      expect.stringContaining("Import failed"),
+    );
+    expect(useInstanceStore().instances).toHaveLength(0);
+    expect(w.vm.settings.pollInterval).toBe(30000);
+    expect(localStorage.getItem("orbital_app_settings")).toBeNull();
+  });
+
+  it("skips and counts duplicate URLs, and saves known settings", async () => {
+    const w = createWrapper();
+    const store = useInstanceStore();
+    store.addInstance(six("here", "http://a.local"));
+    const { ok } = await importText(
+      w,
+      JSON.stringify({
+        instances: [
+          six("same", "http://A.local/"),
+          six("new", "http://b.local"),
+          six("twice", "http://b.local/"),
+        ],
+        settings: { pollInterval: 60000, queryLogLimit: 5 },
+      }),
+    );
+    expect(store.instances.map((i) => i.name)).toEqual(["here", "new"]);
+    expect(ok).toHaveBeenCalledWith(
+      "Imported 1 instance, skipped 2 duplicates",
+    );
+    expect(
+      JSON.parse(localStorage.getItem("orbital_app_settings") ?? ""),
+    ).toEqual({
+      pollInterval: 60000,
+      logRefreshInterval: 5000,
+      defaultDisableDuration: 0,
+    });
+  });
+
+  it("clearAll resets settings and ends sessions", () => {
+    const w = createWrapper();
+    const store = useInstanceStore();
+    store.addInstance(six("A", "http://a.local"));
+    store.addInstance(six("B", "http://b.local"));
+    w.vm.settings.pollInterval = 60000;
+    w.vm.save();
+    vi.stubGlobal("confirm", vi.fn().mockReturnValue(true));
+    w.vm.clearAll();
+    expect(PiholeApiService.endSession).toHaveBeenCalledTimes(2);
+    expect(w.vm.settings.pollInterval).toBe(30000);
+    expect(localStorage.getItem("orbital_app_settings")).toBeNull();
+  });
+
+  it.each([true, false])(
+    "export warns about passwords before it downloads (accept=%s)",
+    (accept) => {
+      const w = createWrapper();
+      const click = vi
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => {});
+      const confirm = vi.fn((_message: string) => {
+        expect(click).not.toHaveBeenCalled();
+        return accept;
+      });
+      vi.stubGlobal("confirm", confirm);
+      w.vm.exportConfig();
+      expect(confirm.mock.calls[0][0]).toMatch(/passwords/i);
+      expect(click).toHaveBeenCalledTimes(accept ? 1 : 0);
+    },
+  );
 });

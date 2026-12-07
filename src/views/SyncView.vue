@@ -34,7 +34,6 @@
               />
               <span class="ipb-name">{{ inst.name }}</span>
               <span class="ipb-url text-muted text-xs">{{ inst.url }}</span>
-              <span class="badge badge-gray ipb-ver">{{ inst.apiVersion }}</span>
             </button>
           </div>
         </div>
@@ -43,8 +42,11 @@
         <div class="sync-section">
           <div class="section-label">2 — TARGET INSTANCES</div>
           <p class="section-hint">
-            Data will be merged into these Pi-holes. Existing entries are never
-            removed.
+            {{
+              syncMode === "merge"
+                ? "Missing entries are added to these Pi-holes. Merge only adds: nothing is updated or deleted."
+                : "These Pi-holes are made to match the source. Existing entries are updated, and entries missing on the source are deleted."
+            }}
           </p>
           <div class="instance-grid">
             <button
@@ -64,7 +66,6 @@
               />
               <span class="ipb-name">{{ inst.name }}</span>
               <span class="ipb-url text-muted text-xs">{{ inst.url }}</span>
-              <span class="badge badge-gray ipb-ver">{{ inst.apiVersion }}</span>
               <ion-icon
                 v-if="targetIds.has(inst.id)"
                 :icon="checkmarkCircleOutline"
@@ -121,8 +122,8 @@
                 <span class="badge badge-green mode-badge">Safe</span>
               </div>
               <p class="mode-desc">
-                Only adds entries that are missing on the target. Existing
-                entries — even ones not on the source — are left untouched.
+                Add only. Adds entries that are missing on the target. Existing
+                entries are not updated or deleted.
               </p>
             </button>
             <button
@@ -136,9 +137,9 @@
                 <span class="badge badge-red mode-badge">Destructive</span>
               </div>
               <p class="mode-desc">
-                Makes the target an exact mirror of the source. Entries on the
-                target that are <strong>not</strong> on the source will be
-                <strong>permanently deleted</strong>.
+                Makes the target match the source. Existing entries are updated.
+                Entries on the target that are <strong>missing</strong> on the
+                source are <strong>permanently deleted</strong>.
               </p>
             </button>
           </div>
@@ -146,9 +147,9 @@
           <div v-if="syncMode === 'overwrite'" class="overwrite-warning">
             <ion-icon :icon="warningOutline" class="warning-icon" />
             <span>
-              <strong>Destructive operation.</strong> All entries in the
-              selected categories that exist on the target but not on the
-              source will be permanently deleted. This cannot be undone.
+              <strong>Destructive operation.</strong> In the selected
+              categories, existing entries are updated, and entries missing on
+              the source are permanently deleted. This cannot be undone.
             </span>
           </div>
         </div>
@@ -173,17 +174,118 @@
             </template>
           </div>
           <button
-            class="btn"
-            :class="syncMode === 'overwrite' ? 'btn-danger' : 'btn-primary'"
-            :disabled="!canSync || isSyncing"
-            @click="startSync"
+            class="btn btn-primary"
+            :disabled="!canSync || isPlanning"
+            @click="previewChanges"
           >
-            <ion-icon
-              :icon="syncOutline"
-              :class="{ spin: isSyncing }"
-            />
-            {{ isSyncing ? "Syncing…" : syncMode === 'overwrite' ? "Overwrite" : "Start Sync" }}
+            <ion-icon :icon="syncOutline" :class="{ spin: isPlanning }" />
+            {{ isPlanning ? "Reading…" : "Preview changes" }}
           </button>
+        </div>
+
+        <!-- ── Preview ── -->
+        <div v-if="preview" class="sync-section">
+          <div class="section-label">PREVIEW</div>
+          <p class="section-hint">
+            Nothing has been changed yet. Added entries are assigned to the
+            default group on the target.
+          </p>
+
+          <div
+            v-for="target in preview.plans"
+            :key="target.targetId"
+            class="result-card"
+          >
+            <div class="result-header">
+              <span class="result-name">{{ target.targetName }}</span>
+            </div>
+
+            <div
+              v-for="change in target.changes"
+              :key="change.category"
+              class="preview-category"
+            >
+              <div class="preview-heading">
+                <span class="step-label">{{
+                  categoryLabel(change.category)
+                }}</span>
+                <span v-if="!change.error" class="text-xs text-muted">
+                  {{ change.add.length }} to add,
+                  {{ change.update.length }} to update,
+                  {{ change.remove.length }} to remove,
+                  {{ change.unchanged }} unchanged
+                </span>
+              </div>
+              <div v-if="change.error" class="text-danger text-sm">
+                {{ change.error }}
+              </div>
+              <details
+                v-if="change.add.length"
+                :open="disabledCount(change.add) > 0"
+              >
+                <summary class="text-xs">
+                  Add{{ disabledNote(change.add) }}
+                </summary>
+                <ul class="preview-names">
+                  <li v-for="entry in disabledFirst(change.add)" :key="entry.key">
+                    {{ entry.key }}{{ entry.enabled ? "" : " (disabled)" }}
+                  </li>
+                </ul>
+              </details>
+              <details
+                v-if="change.update.length"
+                :open="disabledCount(change.update) > 0"
+              >
+                <summary class="text-xs">
+                  Update{{ disabledNote(change.update) }}
+                </summary>
+                <ul class="preview-names">
+                  <li
+                    v-for="entry in disabledFirst(change.update)"
+                    :key="entry.key"
+                  >
+                    {{ entry.key }}
+                    {{ entry.enabled ? "(enabled)" : "(disabled)" }}
+                  </li>
+                </ul>
+              </details>
+              <div v-if="change.remove.length" class="preview-remove">
+                <span class="text-xs text-danger">Remove</span>
+                <ul class="preview-names">
+                  <li v-for="entry in change.remove" :key="entry.raw ?? entry.key">
+                    {{ entry.key }}
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
+
+          <label v-if="emptiedLists.length" class="overwrite-warning">
+            <input
+              v-model="acknowledged"
+              type="checkbox"
+              data-testid="ack-empty"
+            />
+            <span>
+              The source has an empty list. I want to delete every entry of:
+              <strong>{{ emptiedLists.join(", ") }}</strong>
+            </span>
+          </label>
+
+          <div class="preview-actions">
+            <span v-if="!hasWrites" class="text-muted text-sm">
+              Nothing to change.
+            </span>
+            <button
+              class="btn"
+              :class="hasRemoves ? 'btn-danger' : 'btn-primary'"
+              data-testid="apply"
+              :disabled="!canApply"
+              @click="apply"
+            >
+              Apply
+            </button>
+          </div>
         </div>
 
         <!-- ── Live results ── -->
@@ -257,8 +359,16 @@ import { useInstanceStore } from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import EmptyState from "@/components/ui/EmptyState.vue";
-import { runSync } from "@/services/syncService";
-import type { SyncCategory, SyncResult, SyncStep } from "@/services/syncService";
+import { planSync, applySync } from "@/services/syncService";
+import type {
+  SyncCategory,
+  SyncItem,
+  SyncMode,
+  SyncResult,
+  SyncStep,
+  TargetPlan,
+} from "@/services/syncService";
+import type { PiholeInstance } from "@/types/instance";
 
 interface CategoryDef {
   key: SyncCategory;
@@ -306,6 +416,33 @@ const ALL_CATEGORIES: CategoryDef[] = [
   },
 ];
 
+type Connection = Pick<PiholeInstance, "id" | "url" | "apiToken">;
+
+interface Preview {
+  plans: TargetPlan[];
+  /** Source and targets as they were when the plan was read */
+  connections: Connection[];
+}
+
+/** Equal for two plans that write the same things, whatever the read order */
+function fingerprint(plans: TargetPlan[]): string {
+  const entries = (items: SyncItem[]) =>
+    items.map((item) => JSON.stringify(item)).sort();
+  return JSON.stringify(
+    plans.map(({ targetId, changes }) => [
+      targetId,
+      changes.map((c) => [
+        c.category,
+        entries(c.add),
+        entries(c.update),
+        entries(c.remove),
+        c.emptySource,
+        c.error,
+      ]),
+    ]),
+  );
+}
+
 export default defineComponent({
   name: "SyncView",
   components: { IonPage, IonContent, IonIcon, PageHeader, EmptyState },
@@ -332,7 +469,12 @@ export default defineComponent({
         "regex_black",
         "regex_white",
       ]),
-      syncMode: "merge" as import("@/services/syncService").SyncMode,
+      syncMode: "merge" as SyncMode,
+
+      isPlanning: false,
+      preview: null as Preview | null,
+      acknowledged: false,
+      selectionVersion: 0,
 
       isSyncing: false,
       syncResults: [] as SyncResult[],
@@ -364,9 +506,92 @@ export default defineComponent({
         !this.isSyncing
       );
     },
+
+    selectionKey(): string {
+      return JSON.stringify([
+        this.sourceId,
+        [...this.targetIds].sort(),
+        [...this.selectedCategories].sort(),
+        this.syncMode,
+      ]);
+    },
+
+    plannedChanges(): TargetPlan["changes"] {
+      return this.preview?.plans.flatMap((p) => p.changes) ?? [];
+    },
+
+    hasRemoves(): boolean {
+      return this.plannedChanges.some((c) => c.remove.length > 0);
+    },
+
+    hasWrites(): boolean {
+      return (
+        this.hasRemoves ||
+        this.plannedChanges.some((c) => c.add.length + c.update.length > 0)
+      );
+    },
+
+    emptiedLists(): string[] {
+      return (this.preview?.plans ?? []).flatMap((plan) =>
+        plan.changes
+          .filter((c) => c.emptySource && c.remove.length > 0)
+          .map((c) => `${plan.targetName}: ${this.categoryLabel(c.category)}`),
+      );
+    },
+
+    instanceIds(): string {
+      return this.instanceStore.instances.map((i) => i.id).join();
+    },
+
+    canApply(): boolean {
+      return (
+        this.hasWrites &&
+        !this.isSyncing &&
+        (this.emptiedLists.length === 0 || this.acknowledged)
+      );
+    },
+  },
+
+  watch: {
+    instanceIds(): void {
+      const exists = (id: string) =>
+        this.instanceStore.instances.some((i) => i.id === id);
+      if (this.sourceId && !exists(this.sourceId)) this.sourceId = null;
+      const kept = [...this.targetIds].filter(exists);
+      if (kept.length !== this.targetIds.size) this.targetIds = new Set(kept);
+    },
+    selectionKey: {
+      // Sync flush, so a plan that resolves right after a change is stale.
+      flush: "sync",
+      handler(): void {
+        this.discardPreview();
+      },
+    },
+  },
+
+  ionViewWillLeave() {
+    this.discardPreview();
   },
 
   methods: {
+    discardPreview(): void {
+      this.selectionVersion++;
+      this.preview = null;
+    },
+
+    disabledCount(items: SyncItem[]): number {
+      return items.filter((i) => !i.enabled).length;
+    },
+
+    disabledNote(items: SyncItem[]): string {
+      const count = this.disabledCount(items);
+      return count ? ` (${count} disabled)` : "";
+    },
+
+    disabledFirst(items: SyncItem[]): SyncItem[] {
+      return [...items].sort((a, b) => Number(a.enabled) - Number(b.enabled));
+    },
+
     selectSource(id: string): void {
       this.sourceId = id;
       // Remove from targets if it was selected there
@@ -388,40 +613,123 @@ export default defineComponent({
       this.selectedCategories = next;
     },
 
-    async startSync(): Promise<void> {
-      if (!this.canSync) return;
+    categoryLabel(key: SyncCategory): string {
+      return ALL_CATEGORIES.find((c) => c.key === key)!.label;
+    },
+
+    /** The planned instances, or null if one was edited or removed since */
+    unchangedInstances(connections: Connection[]): PiholeInstance[] | null {
+      const found = connections.flatMap((planned) =>
+        this.instanceStore.instances.filter(
+          (i) =>
+            i.id === planned.id &&
+            i.url === planned.url &&
+            i.apiToken === planned.apiToken,
+        ),
+      );
+      return found.length === connections.length ? found : null;
+    },
+
+    readPlan(
+      source: PiholeInstance,
+      targets: PiholeInstance[],
+    ): Promise<TargetPlan[]> {
+      return planSync({
+        source,
+        targets,
+        categories: [...this.selectedCategories],
+        mode: this.syncMode,
+      });
+    },
+
+    showPreview(plans: TargetPlan[], connections: Connection[]): void {
+      this.acknowledged = false;
+      this.preview = { plans, connections };
+    },
+
+    async previewChanges(): Promise<void> {
+      if (!this.canSync || this.isPlanning) return;
 
       const source = this.instanceStore.instances.find(
         (i) => i.id === this.sourceId,
-      )!;
+      );
       const targets = this.instanceStore.instances.filter((i) =>
         this.targetIds.has(i.id),
       );
+      if (!source) return;
 
-      this.isSyncing = true;
+      const version = this.selectionVersion;
+      const connections = [source, ...targets].map(
+        ({ id, url, apiToken }) => ({ id, url, apiToken }),
+      );
+      this.isPlanning = true;
+      this.preview = null;
       this.syncResults = [];
 
       try {
-        await runSync(
-          {
-            source,
-            targets,
-            categories: [...this.selectedCategories],
-            mode: this.syncMode,
-          },
-          (results) => {
-            this.syncResults = results;
-          },
-        );
+        const plans = await this.readPlan(source, targets);
+        if (version === this.selectionVersion) {
+          this.showPreview(plans, connections);
+        }
+      } catch (err) {
+        if (version === this.selectionVersion) {
+          this.notifications.error(
+            `Preview failed: ${(err as Error)?.message ?? "Unknown error"}`,
+          );
+        }
+      } finally {
+        this.isPlanning = false;
+      }
+    },
 
-        const allOk = this.syncResults.every((r) => r.ok);
-        if (allOk) {
+    async apply(): Promise<void> {
+      if (!this.preview || !this.canApply) return;
+
+      const { plans, connections } = this.preview;
+      // A plan is applied at most once.
+      this.preview = null;
+      const version = this.selectionVersion;
+      const edited =
+        "Nothing was changed: an instance was edited or removed after the preview. Preview again.";
+
+      const before = this.unchangedInstances(connections);
+      if (!before) {
+        this.notifications.warning(edited);
+        return;
+      }
+
+      this.isSyncing = true;
+      try {
+        const [source, ...planned] = before;
+        const fresh = await this.readPlan(source, planned);
+        if (version !== this.selectionVersion) {
+          this.notifications.warning("Nothing was changed. Preview again.");
+          return;
+        }
+        const current = this.unchangedInstances(connections);
+        if (!current) {
+          this.notifications.warning(edited);
+          return;
+        }
+        if (fingerprint(fresh) !== fingerprint(plans)) {
+          this.showPreview(fresh, connections);
+          this.notifications.warning(
+            "Nothing was changed: the lists changed after the preview. Check the new preview.",
+          );
+          return;
+        }
+
+        const targets = current.slice(1);
+        const results = await applySync(plans, targets, (progress) => {
+          this.syncResults = progress;
+        });
+        if (results.every((r) => r.ok)) {
           this.notifications.success(
-            `Sync complete — ${targets.length} instance${targets.length > 1 ? "s" : ""} updated`,
+            `Sync complete: ${targets.length} instance${targets.length > 1 ? "s" : ""} updated`,
           );
         } else {
           this.notifications.warning(
-            "Sync finished with some errors — check the results below",
+            "Sync finished with some errors. Check the results below.",
           );
         }
       } catch (err) {
@@ -527,9 +835,6 @@ export default defineComponent({
 .ipb-url {
   font-family: var(--font-mono);
   word-break: break-all;
-}
-.ipb-ver {
-  margin-top: 2px;
 }
 .ipb-check {
   position: absolute;
@@ -671,6 +976,33 @@ export default defineComponent({
 .step-detail {
   flex: 1;
   text-align: right;
+}
+
+/* ── Preview ── */
+.preview-category {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.preview-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.preview-names {
+  margin: 4px 0;
+  padding-left: 18px;
+  max-height: 200px;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+.preview-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 12px;
 }
 
 /* ── Mode selector ── */

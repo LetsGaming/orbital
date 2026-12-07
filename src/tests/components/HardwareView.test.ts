@@ -8,6 +8,7 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import HardwareView from "@/views/HardwareView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -35,11 +36,7 @@ vi.mock("@/services/hardwareService", () => ({
       memUsed: 536870912,
       memFree: 536870912,
       memPercent: 50,
-      diskTotal: 16000000000,
-      diskUsed: 8000000000,
-      diskPercent: 50,
       hostname: "raspberrypi",
-      ipAddress: "192.168.1.100",
       interface: "eth0",
       uptimeSeconds: 86400,
       uptimeFormatted: "1d",
@@ -100,13 +97,11 @@ describe("HardwareView", () => {
       name: "Pi Alpha",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "Pi Beta",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await w.vm.$nextTick();
     expect(w.findAll(".hw-card")).toHaveLength(2);
@@ -122,11 +117,7 @@ describe("HardwareView", () => {
       memUsed: null,
       memFree: null,
       memPercent: null,
-      diskTotal: null,
-      diskUsed: null,
-      diskPercent: null,
       hostname: null,
-      ipAddress: null,
       interface: null,
       uptimeSeconds: null,
       uptimeFormatted: null,
@@ -144,7 +135,6 @@ describe("HardwareView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const _w = mount(HardwareView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -166,11 +156,7 @@ describe("HardwareView", () => {
       memUsed: 536870912,
       memFree: 536870912,
       memPercent: 50,
-      diskTotal: 16000000000,
-      diskUsed: 8000000000,
-      diskPercent: 50,
       hostname: "raspberrypi",
-      ipAddress: "192.168.1.100",
       interface: "eth0",
       uptimeSeconds: 86400,
       uptimeFormatted: "1d",
@@ -188,7 +174,6 @@ describe("HardwareView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const w = mount(HardwareView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -205,13 +190,11 @@ describe("HardwareView", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     vi.mocked(HardwareService.getHardwareInfo).mockClear();
     await w.vm.refreshAll();
@@ -226,5 +209,21 @@ describe("HardwareView", () => {
   it("loading reactive object starts empty", () => {
     const w = createWrapper();
     expect(Object.keys(w.vm.loading)).toHaveLength(0);
+  });
+});
+
+describe("a v5 instance", () => {
+  it("shows why there is no hardware data", async () => {
+    setActivePinia(createPinia());
+    useInstanceStore().addInstance({
+      name: "Old",
+      url: "http://old",
+      apiToken: "x",
+      legacyV5: true,
+    });
+    const w = mount(HardwareView);
+    await w.vm.$nextTick();
+    expect(w.text()).toContain(LEGACY_V5_MESSAGE);
+    w.unmount();
   });
 });

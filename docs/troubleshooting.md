@@ -1,80 +1,46 @@
 # Troubleshooting
 
-## Instance shows "Offline"
+## An instance is offline
 
-1. Open the Pi-hole URL directly in a browser tab — if that fails, it's a network issue
-2. Check the URL format: `http://192.168.1.100` (no trailing slash, no `/admin`)
-3. Verify the port if non-standard: `http://pi.hole:8080`
-4. Check for CORS errors in **Browser DevTools → Network tab**
-5. Ensure the **API version** in Settings matches your Pi-hole version (v5 vs v6)
-6. See [CORS & Dev Proxy](cors-and-proxy.md) if the URL opens but Orbital still can't connect
+1. Open the Pi-hole URL in a browser tab. If that fails, check the network.
+2. Check the URL, for example `http://192.168.1.100` or `http://pi.hole:8080`, without `/admin`.
+3. Click **Test** in Settings and read the message.
+4. Open the browser developer tools and look for CORS or mixed content errors. See the Deployment page.
 
-## "Connected but invalid response — check API token"
+## "Pi-hole v5 is not supported"
 
-- The API token or password is wrong or expired
-- Re-copy it: Admin → Settings → API / Web Interface → Show API token
-- For v6: the session password changes whenever you reset your Pi-hole web password
+The entry comes from an old version of Orbital or from an old export. Upgrade that Pi-hole to v6, then edit the entry and enter the web password.
 
-## Blocking toggle does nothing
+## Login fails
 
-The API token requires write permissions. Ensure you're using the full-length token — not a truncated version copied from a partially visible field.
+- Enter the web password of the Pi-hole, not an old v5 API token.
+- If you changed the password on the Pi-hole, edit the instance.
+- Pi-hole limits the number of API sessions. If it reports that no seats are free, wait for old sessions to expire.
 
-## Query log is empty
+## The query log is empty
 
-- FTL must be running and acting as the DNS resolver
-- Run `pihole status` on the Pi-hole — "FTL DNS: Running" must appear
-- If you use a separate DNS server (Unbound, dnsmasq), Pi-hole may not log those queries
+- Check that your devices use the Pi-hole for DNS.
+- Check the instance, status and search filters.
+- Run `pihole status` on the Pi-hole.
 
-## Hardware page shows no data
+## Hardware values are missing
 
-- Most metrics come from an undocumented FTL endpoint; older versions may not expose it
-- CPU temperature is unavailable on VMs and containers — this is expected
-- If nothing shows at all, run `pihole status` to verify FTL is running
+Orbital hides values that Pi-hole does not report. VMs and containers often have no temperature sensor.
 
-## Charts don't render
+## A gravity update reports a timeout
 
-- Canvas must be supported — very old browsers may lack it
-- Open **DevTools → Console** for errors
-- In test environments, Chart.js is intentionally mocked (expected)
+Orbital waits 120 seconds. Check the result in the Pi-hole web interface.
 
-## Instances disappear after browser restart
+## "Saved instances are damaged"
 
-- Orbital stores data in `localStorage`
-- If your browser clears site data on close, go to **Site Settings** for the Orbital URL and allow **persistent storage**
+Orbital could not read some or all of the stored instances. The original text is in browser storage under `orbital_instances_corrupt`. It contains your passwords. Copy what you need, then add the instances again or import a config export. **Clear All Data** removes the copy.
 
-## TypeScript errors on `npm run build`
+If the message says that the backup failed, Orbital does not save changes, so that the original stays. Free browser storage and reload.
 
-Run `npm run typecheck` first for full diagnostics. Common causes:
+## A page gives 404 after a reload
 
-- Missing `@types/*` package — check `devDependencies`
-- An Ionic component prop type mismatch — cast with `as unknown as T`
-- `strict: true` catching a real bug — fix the type, don't disable strict mode
+The web server has no SPA fallback. See the Deployment page.
 
-## Import alias `@/` not resolving
+## Instances are gone after a browser restart
 
-Both files must be configured:
-
-`tsconfig.json`:
-```json
-"paths": { "@/*": ["src/*"] }
-```
-
-`vite.config.ts`:
-```ts
-resolve: { alias: { '@': resolve(__dirname, 'src') } }
-```
-
-## Vite dev warning: "Could not auto-determine entry point"
-
-Ensure `index.html` exists at the project root:
-
-```html
-<!DOCTYPE html>
-<html lang="en">
-  <head><meta charset="UTF-8" /><title>Orbital</title></head>
-  <body>
-    <div id="app"></div>
-    <script type="module" src="/src/main.ts"></script>
-  </body>
-</html>
-```
+The browser deleted the site data. Allow the Orbital site to keep data. Import a config export to restore the instances.

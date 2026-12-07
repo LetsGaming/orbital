@@ -1,19 +1,20 @@
 {
-  "name": "pihole-manager",
+  "name": "orbital",
   "version": "2.0.0",
+  "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Multi-instance Pi-hole management dashboard",
   "scripts": {
     "dev": "vite",
-    "build": "ionic build",
-    "prod": "ionic build --prod",
+    "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "vue-tsc --noEmit",
-    "lint": "eslint . --ext .vue,.ts",
-    "lint:fix": "eslint . --ext .vue,.ts --fix"
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
   },
   "dependencies": {
     "@ionic/vue": "^8.8.21",
@@ -35,7 +36,6 @@
     "eslint": "^10.16.0",
     "eslint-plugin-vue": "^10.13.0",
     "happy-dom": "^21.0.4",
-    "jsdom": "^29.1.1",
     "typescript": "^6.0.3",
     "vite": "^8.4.1",
     "vitest": "^4.1.12",

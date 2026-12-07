@@ -130,7 +130,11 @@
 
           <EmptyState
             v-if="!isLoading && !totalFiltered"
-            title="No entries match your filters"
+            :title="
+              selectedIsLegacy
+                ? LEGACY_V5_MESSAGE
+                : 'No entries match your filters'
+            "
             style="padding: 40px"
           />
         </div>
@@ -139,7 +143,8 @@
           <button
             class="btn btn-ghost btn-sm"
             :disabled="page === 1"
-            @click="page--"
+            aria-label="Previous page"
+            @click="goToPage(page - 1)"
           >
             ←
           </button>
@@ -149,7 +154,8 @@
           <button
             class="btn btn-ghost btn-sm"
             :disabled="page === totalPages"
-            @click="page++"
+            aria-label="Next page"
+            @click="goToPage(page + 1)"
           >
             →
           </button>
@@ -177,10 +183,11 @@ import { useClipboard } from "@/composables/useClipboard";
 import { useMultiSort } from "@/composables/useMultiSort";
 import type { MultiSort } from "@/composables/useMultiSort";
 import PiholeApiService from "@/services/piholeApi";
+import { useAppSettings } from "@/composables/useAppSettings";
 import type { EnrichedQueryEntry } from "@/types/api";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
 
 const PAGE_SIZE = 50;
-const LIVE_INTERVAL_MS = 5_000;
 
 const COLUMN_LABELS: Record<string, string> = {
   timestamp: "Time",
@@ -215,6 +222,8 @@ export default defineComponent({
 
   data() {
     return {
+      settings: useAppSettings().settings,
+
       // ── Filter / toolbar state (reactive scalars — cheap to track) ─────────
       selectedInstanceId: "all" as string,
       statusFilter: "all" as string,
@@ -246,25 +255,46 @@ export default defineComponent({
       totalPages: 1 as number,
 
       COLUMN_LABELS,
+      LEGACY_V5_MESSAGE,
       listOutline,
+      fetchSeq: 0 as number,
+      pendingSeq: null as number | null,
       liveHandle: null as ReturnType<typeof setInterval> | null,
     };
   },
 
   computed: {
     ...mapStores(useInstanceStore),
+
+    selectedIsLegacy(): boolean {
+      return this.instanceStore.instances.some(
+        (i) => i.id === this.selectedInstanceId && i.legacyV5,
+      );
+    },
   },
 
   watch: {
     // Any filter or sort change → rebuild the view immediately
     statusFilter() {
-      this.rebuildView();
+      this.rebuildView(true);
     },
     searchQuery() {
-      this.rebuildView();
+      this.rebuildView(true);
+    },
+    "instanceStore.instances"() {
+      if (
+        this.selectedInstanceId !== "all" &&
+        !this.instanceStore.instances.some(
+          (i) => i.id === this.selectedInstanceId,
+        )
+      )
+        this.changeInstance("all");
     },
     sortKey() {
       this.rebuildView();
+    },
+    "settings.logRefreshInterval"() {
+      this.startLive();
     },
   },
 
@@ -337,24 +367,39 @@ export default defineComponent({
       this.pagedEntries = result.slice(start, start + PAGE_SIZE);
     },
 
+    goToPage(page: number): void {
+      this.page = page;
+      this.rebuildView();
+    },
+
     // ── Data fetch ───────────────────────────────────────────────────────────
 
+    discardPendingFetch(): void {
+      this.fetchSeq++;
+      this.pendingSeq = null;
+      this.isLoading = false;
+    },
+
     clearEntries(): void {
+      this.discardPendingFetch();
       this.rawEntries = markRaw([]);
       this.rebuildView(true);
     },
 
     async fetchLog(): Promise<void> {
-      const targets =
-        this.selectedInstanceId === "all"
-          ? this.instanceStore.instances.filter(
-              (i) => i.status === "online" || i.status === "unknown",
-            )
-          : this.instanceStore.instances.filter(
-              (i) => i.id === this.selectedInstanceId,
-            );
+      // A poll must not supersede a slow fetch, or its result never shows.
+      if (this.pendingSeq === this.fetchSeq) return;
+      const targets = this.instanceStore.instances.filter(
+        (i) =>
+          !i.legacyV5 &&
+          (this.selectedInstanceId === "all"
+            ? i.status === "online" || i.status === "unknown"
+            : i.id === this.selectedInstanceId),
+      );
       if (!targets.length) return;
 
+      const seq = this.fetchSeq;
+      this.pendingSeq = seq;
       this.isLoading = true;
       try {
         const results = await Promise.allSettled(
@@ -373,6 +418,8 @@ export default defineComponent({
           ),
         );
 
+        if (seq !== this.fetchSeq) return;
+
         const combined: EnrichedQueryEntry[] = [];
         const notifications = useNotificationStore();
         results.forEach((r) => {
@@ -390,13 +437,16 @@ export default defineComponent({
         }
 
         this.rawEntries = markRaw(combined);
-        this.rebuildView(true);
+        this.rebuildView();
       } catch (err) {
         useNotificationStore().error(
           `Failed to fetch log: ${(err as Error).message}`,
         );
       } finally {
-        this.isLoading = false;
+        if (seq === this.fetchSeq) {
+          this.pendingSeq = null;
+          this.isLoading = false;
+        }
       }
     },
 
@@ -404,13 +454,14 @@ export default defineComponent({
 
     changeInstance(id: string): void {
       this.selectedInstanceId = id;
-      this.rawEntries = markRaw([]);
-      this.rebuildView(true);
+      this.clearEntries();
       void this.fetchLog();
     },
 
     changeFetchCount(n: number): void {
       this.fetchCount = n;
+      this.discardPendingFetch();
+      this.page = 1;
       void this.fetchLog();
     },
 
@@ -421,7 +472,7 @@ export default defineComponent({
       if (this.isLive)
         this.liveHandle = setInterval(
           () => void this.fetchLog(),
-          LIVE_INTERVAL_MS,
+          this.settings.logRefreshInterval,
         );
     },
 
