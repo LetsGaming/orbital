@@ -13,6 +13,15 @@ pnpm dev             # http://localhost:5173
 
 Open **Settings** and add your first Pi-hole (URL and web password).
 
+## Docker
+
+```bash
+curl -O https://raw.githubusercontent.com/LetsGaming/orbital/main/compose.yaml
+docker compose up -d   # http://<host>:8090
+```
+
+Details: [Deployment](docs/deployment.md).
+
 ## Features
 
 - Dashboard for all instances, with blocking control for one or all

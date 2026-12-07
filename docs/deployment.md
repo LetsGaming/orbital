@@ -2,6 +2,24 @@
 
 Orbital is a static web app. It needs no server code and no proxy.
 
+## Docker
+
+Orbital runs in its own container on any Docker host (amd64 or arm64). Nothing is installed on the Pi-holes.
+
+Download [compose.yaml](https://raw.githubusercontent.com/LetsGaming/orbital/main/compose.yaml), then:
+
+```bash
+docker compose up -d
+```
+
+Open `http://<host>:8090`.
+
+- **Other port:** `ORBITAL_PORT=9000 docker compose up -d`, or set `ORBITAL_PORT` in a `.env` file next to `compose.yaml`.
+- **Update:** `docker compose pull && docker compose up -d`.
+- **Own build:** in a clone of the repository, `docker build -t orbital .` and use `image: orbital`.
+
+The container serves plain HTTP and stores nothing. Your instances and passwords stay in your browser.
+
 ## Build
 
 You need Node.js (20.19 or later in the 20 line, or 22.12 or later) and pnpm.

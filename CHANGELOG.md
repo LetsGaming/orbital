@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Backup of damaged instance data in browser storage.
 - Keyboard support for sortable headers, and labels for icon buttons.
 - MIT license.
+- Docker image (`ghcr.io/letsgaming/orbital`, amd64 and arm64) and `compose.yaml`.
 
 ### Changed
 

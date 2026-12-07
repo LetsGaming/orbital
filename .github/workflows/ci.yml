@@ -37,3 +37,26 @@ jobs:
 
       - name: Build
         run: pnpm run build
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker build -t orbital:ci .
+
+      - name: Smoke test
+        run: |
+          docker run -d --name orbital -p 8090:8080 --read-only --tmpfs /tmp             --cap-drop ALL --security-opt no-new-privileges:true orbital:ci
+          curl -fsS --retry 10 --retry-delay 2 --retry-all-errors -D headers.txt -o /dev/null http://localhost:8090/sync
+          grep -qi "^content-security-policy:" headers.txt
+          grep -qi "^cache-control: no-cache" headers.txt
+          test "$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8090/assets/missing.js)" = 404
+
+      - name: Container log
+        if: failure()
+        run: docker logs orbital
