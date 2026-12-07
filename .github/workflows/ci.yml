@@ -51,7 +51,8 @@ jobs:
 
       - name: Smoke test
         run: |
-          docker run -d --name orbital -p 8090:8080 --read-only --tmpfs /tmp             --cap-drop ALL --security-opt no-new-privileges:true orbital:ci
+          docker run -d --name orbital -p 8090:8080 --read-only --tmpfs /tmp \
+            --cap-drop ALL --security-opt no-new-privileges:true orbital:ci
           curl -fsS --retry 10 --retry-delay 2 --retry-all-errors -D headers.txt -o /dev/null http://localhost:8090/sync
           grep -qi "^content-security-policy:" headers.txt
           grep -qi "^cache-control: no-cache" headers.txt

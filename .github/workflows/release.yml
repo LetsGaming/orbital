@@ -1,7 +1,6 @@
 # Publishes a GitHub release and the container image when a version tag vX.Y.Z
 # is pushed. CI runs first. The tag must match package.json and the changelog.
-# The CHANGELOG.md section for the
-# version becomes the release notes.
+# The CHANGELOG.md section for the version becomes the release notes.
 name: Release
 
 on:
@@ -46,7 +45,7 @@ jobs:
           fi
 
   release:
-    needs: verify
+    needs: [verify, image]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
