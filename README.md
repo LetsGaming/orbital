@@ -1,14 +1,14 @@
-# Orbital — Pi-hole Multi-Instance Manager
+# Orbital: Pi-hole Manager
 
 A multi-instance Pi-hole dashboard built with **Ionic Vue 8**, **TypeScript**, **Pinia**, and **Vite**.
 
 ## Quick Start
 
 ```bash
-git clone https://github.com/your-org/pihole-manager.git
-cd pihole-manager
-npm install
-npm run dev          # → http://localhost:5173
+git clone https://github.com/LetsGaming/orbital.git
+cd orbital
+pnpm install
+pnpm dev             # → http://localhost:5173
 ```
 
 Then open **Settings**, add your first Pi-hole instance (URL + API token), and you're running.
