@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-08
+
 ### Added
 
 - Sync preview: Sync shows additions, updates and removals before you apply them.

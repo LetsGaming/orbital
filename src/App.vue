@@ -109,7 +109,7 @@
               </span>
             </div>
             <div class="sidebar-footer-actions">
-              <span class="app-version">v2.0.0</span>
+              <span class="app-version">v3.0.0</span>
               <button
                 class="theme-toggle-btn"
                 :aria-label="`Switch to ${isDark ? 'light' : 'dark'} mode`"
