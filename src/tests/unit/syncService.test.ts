@@ -79,10 +79,7 @@ function client(host: string): AxiosInstance {
 }
 
 function hostOf(baseURL: string): string {
-  const url = baseURL.startsWith("/pihole-proxy/")
-    ? atob(baseURL.split("/")[2].replace(/-/g, "+").replace(/_/g, "/"))
-    : baseURL;
-  return new URL(url).hostname.split(".")[0];
+  return new URL(baseURL).hostname.split(".")[0];
 }
 
 const answers =

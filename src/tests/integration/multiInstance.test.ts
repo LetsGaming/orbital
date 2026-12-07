@@ -29,9 +29,7 @@ function mockPihole(down: (url: string) => boolean = () => false) {
     }),
   );
   vi.mocked(axios.create).mockImplementation((config) => {
-    // In dev mode the base URL is /pihole-proxy/<base64url of the instance>.
-    const encoded = String(config?.baseURL).split("/").pop() ?? "";
-    const target = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+    const target = String(config?.baseURL);
     const get = (path: string) => {
       if (down(target)) return Promise.reject(new Error("ECONNREFUSED"));
       return Promise.resolve({

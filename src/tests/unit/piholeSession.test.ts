@@ -73,6 +73,14 @@ beforeEach(() => {
   } as unknown as AxiosInstance);
 });
 
+describe("base URL", () => {
+  it("calls the instance directly, without a trailing slash", async () => {
+    await api.getSummary({ ...good, url: "http://pi.hole/" });
+    const used = vi.mocked(axios.create).mock.calls.map((c) => c[0]?.baseURL);
+    expect(new Set(used)).toEqual(new Set(["http://pi.hole"]));
+  });
+});
+
 describe("shared login", () => {
   it("logs in once for parallel calls", async () => {
     await Promise.all([

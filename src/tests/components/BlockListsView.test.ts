@@ -93,10 +93,10 @@ const STUBS = {
   },
 };
 
-vi.stubGlobal(
-  "fetch",
-  vi.fn(() => Promise.resolve({ ok: true, text: () => Promise.resolve("") })),
+const fetchSpy = vi.fn(() =>
+  Promise.resolve({ ok: true, text: () => Promise.resolve("") }),
 );
+vi.stubGlobal("fetch", fetchSpy);
 
 async function mountWithTwo() {
   const pinia = createPinia();
@@ -126,6 +126,12 @@ function createWrapper() {
 describe("BlockListsView", () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+  });
+
+  it("makes no fetch call on mount", async () => {
+    fetchSpy.mockClear();
+    await mountWithTwo();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("shows empty state when no instances configured", async () => {

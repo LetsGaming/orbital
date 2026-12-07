@@ -298,7 +298,6 @@ const LIST_TABS = [
   { key: "regex_white", label: "Regex Allow" },
 ] as const;
 
-// Static fallbacks
 const STATIC_SUGGESTED = [
   {
     name: "StevenBlack",
@@ -365,7 +364,6 @@ export default defineComponent({
         handler?: () => void;
       }[],
       adlistSort: markRaw(useMultiSort()) as MultiSort,
-      dynamicSuggested: [] as Array<{ name: string; url: string }>,
       ADLIST_LABELS,
       LIST_TABS,
       copyToClipboard,
@@ -411,9 +409,7 @@ export default defineComponent({
       const existingUrls = new Set(
         this.rawAdlists.map((a) => a.address.toLowerCase()),
       );
-      const allSuggestions = [...STATIC_SUGGESTED, ...this.dynamicSuggested];
-
-      return allSuggestions.filter(
+      return STATIC_SUGGESTED.filter(
         (s) => !existingUrls.has(s.url.toLowerCase()),
       );
     },
@@ -475,46 +471,9 @@ export default defineComponent({
     if (this.selectedInstanceId) {
       void this.loadAdlists();
     }
-    void this.fetchDynamicLists();
   },
 
   methods: {
-    /**
-     * Fetches popular lists using a CORS proxy to bypass browser restrictions
-     */
-    async fetchDynamicLists(): Promise<void> {
-      try {
-        // We use a CORS proxy because Firebog doesn't allow direct browser access
-        const targetUrl = "https://v.firebog.net/hosts/lists.php?type=nocross";
-        const proxyUrl = `https://corsproxy.io/?${encodeURIComponent(targetUrl)}`;
-
-        const response = await fetch(proxyUrl);
-        if (!response.ok) throw new Error("Network response was not ok");
-
-        const text = await response.text();
-        const urls = text
-          .split("\n")
-          .filter((url) => url.trim().startsWith("http"));
-
-        // Take a slice and format names for the UI
-        this.dynamicSuggested = urls.slice(0, 12).map((url) => {
-          // Extract a readable name from the URL
-          const parts = url
-            .replace("https://", "")
-            .replace("http://", "")
-            .split("/");
-          const name = parts[parts.length - 1] || parts[0];
-          return {
-            name: name.replace(".txt", "").replace(".hosts", ""),
-            url: url.trim(),
-          };
-        });
-      } catch (err) {
-        console.warn("Failed to fetch dynamic suggested lists via proxy", err);
-        // Fallback: The UI will just show STATIC_SUGGESTED via the computed property
-      }
-    },
-
     onAdlistSortChanged(): void {
       this.adlistSortKey = this.adlistSort.levels
         .map((l) => `${l.col}:${l.dir}`)

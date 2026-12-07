@@ -63,16 +63,9 @@ function dropSession(instance: PiholeInstance): void {
   }
 }
 
-// ─── Dev proxy helpers ────────────────────────────────────────────────────────
+// ─── URL helpers ──────────────────────────────────────────────────────────────
 
 function baseURL(instanceUrl: string): string {
-  if (import.meta.env.DEV) {
-    const b64 = btoa(instanceUrl.replace(/\/$/, ""))
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/, "");
-    return `/pihole-proxy/${b64}`;
-  }
   return instanceUrl.replace(/\/$/, "");
 }
 
