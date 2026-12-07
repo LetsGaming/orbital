@@ -178,7 +178,32 @@ export function errorMessage(err: unknown): string {
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+export function expectArray<T>(value: unknown, what: string): T[] {
+  if (!Array.isArray(value))
+    throw new Error(`Unexpected response from Pi-hole (${what})`);
+  return value as T[];
+}
+
+function toCelsius(value: number, unit?: string): number {
+  let celsius = value;
+  if (unit === "F") celsius = ((value - 32) * 5) / 9;
+  if (unit === "K") celsius = value - 273.15;
+  return Math.round(celsius * 10) / 10;
+}
+
 async function v6Call<T>(
+  instance: PiholeInstance,
+  fn: (client: AxiosInstance) => Promise<T>,
+): Promise<T> {
+  try {
+    return await withSession(instance, fn);
+  } catch (err) {
+    if (err instanceof Error) err.message = errorMessage(err);
+    throw err;
+  }
+}
+
+async function withSession<T>(
   instance: PiholeInstance,
   fn: (client: AxiosInstance) => Promise<T>,
 ): Promise<T> {
@@ -318,16 +343,17 @@ const PiholeApiService = {
     count = 100,
   ): Promise<QueryEntry[]> {
     return v6Call(instance, async (client) => {
-      const { data } = await client.get<{
-        queries?: Array<{
-          time: number;
-          type: string;
-          domain: string;
-          status: string;
-          client: { ip: string };
-        }>;
-      }>("/api/queries", { params: { max_results: count } });
-      return (data.queries ?? []).map((q) => ({
+      const { data } = await client.get<{ queries?: unknown }>(
+        "/api/queries",
+        { params: { length: count } },
+      );
+      return expectArray<{
+        time: number;
+        type: string;
+        domain: string;
+        status: string;
+        client: { ip: string };
+      }>(data?.queries, "query log").map((q) => ({
         timestamp: Math.round(q.time * 1000),
         type: q.type,
         domain: q.domain,
@@ -416,17 +442,17 @@ const PiholeApiService = {
 
   async getAdlists(instance: PiholeInstance): Promise<Adlist[]> {
     return v6Call(instance, async (client) => {
-      const { data } = await client.get<{
-        lists?: Array<{
-          id: number;
-          address: string;
-          enabled: boolean;
-          comment: string;
-          type?: string;
-          number?: number;
-        }>;
-      }>("/api/lists", { params: { type: "block" } });
-      return (data.lists ?? []).map((l) => ({
+      const { data } = await client.get<{ lists?: unknown }>("/api/lists", {
+        params: { type: "block" },
+      });
+      return expectArray<{
+        id: number;
+        address: string;
+        enabled: boolean;
+        comment: string;
+        type?: string;
+        number?: number;
+      }>(data?.lists, "adlists").map((l) => ({
         id: l.id,
         address: l.address,
         enabled: l.enabled ? 1 : 0,
@@ -454,12 +480,9 @@ const PiholeApiService = {
 
   async removeAdlist(instance: PiholeInstance, url: string): Promise<void> {
     return v6Call(instance, async (client) => {
-      const { data: list } = await client.get<{
-        lists?: Array<{ id: number; address: string }>;
-      }>("/api/lists", { params: { type: "block" } });
-      const found = list.lists?.find((l) => l.address === url);
-      if (!found) throw new Error("Adlist not found");
-      await client.delete(`/api/lists/${found.id}`);
+      await client.delete(`/api/lists/${encodeURIComponent(url)}`, {
+        params: { type: "block" },
+      });
     });
   },
 
@@ -482,20 +505,20 @@ const PiholeApiService = {
   ): Promise<DomainEntry[]> {
     const { type, kind } = PiholeApiService._v6ListType(listType);
     return v6Call(instance, async (client) => {
-      const { data } = await client.get<{
-        domains?: Array<{
-          id: number;
-          domain: string;
-          enabled: boolean;
-          comment: string;
-          type?: string;
-          kind?: string;
-        }>;
-      }>(`/api/domains/${type}/${kind}`);
+      const { data } = await client.get<{ domains?: unknown }>(
+        `/api/domains/${type}/${kind}`,
+      );
       // Pi-hole v6 ignores ?type and ?kind query params, so use path segments
       // instead. Filter client-side as a safety net in case the endpoint
       // returns mixed results (e.g. regex entries alongside exact ones).
-      return (data.domains ?? [])
+      return expectArray<{
+        id: number;
+        domain: string;
+        enabled: boolean;
+        comment: string;
+        type?: string;
+        kind?: string;
+      }>(data?.domains, "domain list")
         .filter(
           (d) => (!d.type || d.type === type) && (!d.kind || d.kind === kind),
         )
@@ -578,33 +601,38 @@ const PiholeApiService = {
   ): Promise<Record<string, string>> {
     try {
       return await v6Call(instance, async (client) => {
-        const { data } = await client.get<{
-          system?: {
-            uptime?: number;
-            cpu?: {
-              nprocs?: number;
-              "%cpu"?: number;
-              load?: { percent?: number[] };
+        const [{ data }, sensors] = await Promise.all([
+          client.get<{
+            system?: {
+              uptime?: number;
+              cpu?: {
+                nprocs?: number;
+                "%cpu"?: number;
+                load?: { percent?: number[] };
+              };
+              memory?: {
+                ram?: { total?: number; used?: number; "%used"?: number };
+              };
+              hostname?: string;
             };
-            memory?: {
-              ram?: { total?: number; used?: number; "%used"?: number };
-            };
-            sensors?: Array<{ name: string; value: number; prefix: string }>;
-            hostname?: string;
-          };
-        }>("/api/info/system");
+          }>("/api/info/system"),
+          client
+            .get<{
+              sensors?: { cpu_temp?: number | null; unit?: string };
+            }>("/api/info/sensors")
+            .then((res) => res.data?.sensors)
+            .catch(() => undefined),
+        ]);
         const sys = data.system;
         if (!sys) return {};
         const cpuPercent = sys.cpu?.["%cpu"] ?? sys.cpu?.load?.percent?.[0];
-        const tempSensor =
-          sys.sensors?.find(
-            (s) => s.name.toLowerCase().includes("cpu") && s.prefix === "°C",
-          ) ?? sys.sensors?.find((s) => s.prefix === "°C");
         const memPercent = sys.memory?.ram?.["%used"];
 
         return {
           ...(cpuPercent != null && { cpu_percent: String(cpuPercent) }),
-          ...(tempSensor != null && { cpu_temp: String(tempSensor.value) }),
+          ...(sensors?.cpu_temp != null && {
+            cpu_temp: String(toCelsius(sensors.cpu_temp, sensors.unit)),
+          }),
           ...(sys.cpu?.nprocs != null && {
             cpu_cores: String(sys.cpu.nprocs),
           }),

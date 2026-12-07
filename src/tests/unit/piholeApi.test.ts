@@ -154,11 +154,6 @@ describe("PiholeApiService.getQueryLog", () => {
     expect(result[0].domain).toBe("example.com");
     expect(result[1].status).toBe("blocked");
   });
-
-  it("returns empty array when data missing", async () => {
-    mockCreate();
-    expect(await PiholeApiService.getQueryLog(inst, 10)).toEqual([]);
-  });
 });
 
 describe("PiholeApiService.getAdlists", () => {
@@ -173,11 +168,6 @@ describe("PiholeApiService.getAdlists", () => {
     const result = await PiholeApiService.getAdlists(inst);
     expect(result[0].address).toBe("https://example.com/list.txt");
     expect(result[0].enabled).toBe(1);
-  });
-
-  it("returns empty array when missing", async () => {
-    mockCreate();
-    expect(await PiholeApiService.getAdlists(inst)).toEqual([]);
   });
 });
 
@@ -210,13 +200,12 @@ describe("PiholeApiService.addAdlist", () => {
 
 describe("PiholeApiService.removeAdlist", () => {
   it("deletes the matching list", async () => {
-    const { mockDelete } = mockCreate({
-      "/api/lists": {
-        lists: [{ id: 7, address: "https://old.list/hosts.txt" }],
-      },
-    });
+    const { mockDelete } = mockCreate();
     await PiholeApiService.removeAdlist(inst, "https://old.list/hosts.txt");
-    expect(mockDelete).toHaveBeenCalledWith("/api/lists/7");
+    expect(mockDelete).toHaveBeenCalledWith(
+      "/api/lists/https%3A%2F%2Fold.list%2Fhosts.txt",
+      { params: { type: "block" } },
+    );
   });
 });
 

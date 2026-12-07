@@ -83,16 +83,11 @@ describe("PiholeApiService.getQueryLog", () => {
     });
     const result = await PiholeApiService.getQueryLog(inst, 100);
     expect(mockGet).toHaveBeenCalledWith("/api/queries", {
-      params: { max_results: 100 },
+      params: { length: 100 },
     });
     expect(result[0].domain).toBe("example.com");
     expect(result[0].status).toBe("allowed");
     expect(result[0].timestamp).toBe(1700000001 * 1000);
-  });
-
-  it("returns empty array when data missing", async () => {
-    mockCreate();
-    expect(await PiholeApiService.getQueryLog(inst, 50)).toHaveLength(0);
   });
 });
 
@@ -105,11 +100,6 @@ describe("PiholeApiService list management", () => {
     });
     const r = await PiholeApiService.getList(inst, "black");
     expect(r[0].domain).toBe("evil.com");
-  });
-
-  it("getList returns empty array when no data", async () => {
-    mockCreate();
-    expect(await PiholeApiService.getList(inst, "white")).toEqual([]);
   });
 
   it("addToList posts the domain", async () => {
@@ -168,13 +158,6 @@ describe("PiholeApiService adlist management", () => {
       expect.objectContaining({ address: "https://new.list/domains.txt" }),
       { params: { type: "block" } },
     );
-  });
-
-  it("removeAdlist throws when the list is unknown", async () => {
-    mockCreate();
-    await expect(
-      PiholeApiService.removeAdlist(inst, "https://old.list/domains.txt"),
-    ).rejects.toThrow("Adlist not found");
   });
 
   it("addAdlist throws on failure", async () => {
