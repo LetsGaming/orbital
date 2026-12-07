@@ -78,6 +78,10 @@ Object.defineProperty(globalThis, "localStorage", {
 const sessionStorageMock = (() => {
   let store: Record<string, string> = {};
   return {
+    get length() {
+      return Object.keys(store).length;
+    },
+    key: (i: number) => Object.keys(store)[i] ?? null,
     getItem: (k: string) => store[k] ?? null,
     setItem: (k: string, v: string) => {
       store[k] = String(v);

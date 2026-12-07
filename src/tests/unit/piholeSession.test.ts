@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import axios, { type AxiosInstance } from "axios";
 import { setActivePinia, createPinia } from "pinia";
-import api, { ensureV6Session } from "@/services/piholeApi";
+import api, { ensureV6Session, _v6Client } from "@/services/piholeApi";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { LEGACY_V5_MESSAGE, type PiholeInstance } from "@/types/instance";
 
@@ -186,6 +186,72 @@ describe("testConnection", () => {
     expect(post).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
     expect(del).not.toHaveBeenCalled();
+  });
+});
+
+describe("session binding", () => {
+  const moved = { ...good, url: "http://other.hole" };
+
+  const sidSentFor = (instance: PiholeInstance) => {
+    const use = vi.fn();
+    vi.mocked(axios.create).mockReturnValueOnce({
+      interceptors: { request: { use } },
+    } as unknown as AxiosInstance);
+    _v6Client(instance);
+    const config = { headers: {} as Record<string, string> };
+    use.mock.calls[0][0](config);
+    return config.headers["X-FTL-SID"];
+  };
+
+  it("never sends a sid to another url", async () => {
+    await ensureV6Session(good);
+    expect(sidSentFor(moved)).toBeUndefined();
+    await expect(ensureV6Session(moved)).resolves.toBe("sid-2");
+    expect(sidSentFor(good)).toBe("sid-1");
+    expect(sidSentFor(moved)).toBe("sid-2");
+  });
+
+  it.each([{ url: "http://other.hole" }, { apiToken: "wrong" }])(
+    "does not share a pending login after a change of %o",
+    async (change) => {
+      const answer = deferred<unknown>();
+      post.mockImplementationOnce(() => answer.promise);
+      const first = ensureV6Session(good);
+      const second = ensureV6Session({ ...good, ...change });
+      answer.resolve({ data: { session: { sid: "sid-first" } } });
+      await Promise.allSettled([first, second]);
+      expect(post).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it("drops every pending login of an ended instance", async () => {
+    const answer = deferred<unknown>();
+    post.mockImplementationOnce(() => answer.promise);
+    const stale = ensureV6Session(moved);
+    await api.endSession(good);
+    const fresh = ensureV6Session(moved);
+    answer.resolve({ data: { session: { sid: "sid-late" } } });
+    await expect(stale).rejects.toThrow("Session ended during login");
+    await expect(fresh).resolves.toBe("sid-1");
+  });
+
+  it("clears the sids of all urls of an instance", async () => {
+    await ensureV6Session(good);
+    await ensureV6Session(moved);
+    api.clearSession(good.id);
+    expect(sidSentFor(good)).toBeUndefined();
+    expect(sidSentFor(moved)).toBeUndefined();
+  });
+
+  it("keeps the sid however old it is", async () => {
+    vi.useFakeTimers();
+    try {
+      await ensureV6Session(good);
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+      await expect(ensureV6Session(good)).resolves.toBe("sid-1");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

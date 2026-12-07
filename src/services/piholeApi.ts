@@ -18,41 +18,43 @@ import type {
 
 // ─── v6 Session cache ─────────────────────────────────────────────────────────
 
-const SESSION_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
 const SESSION_KEY_PFX = "orbital_v6sid_";
 
-interface CachedSession {
-  sid: string;
-  expires: number;
+// Keys are JSON arrays that start with the instance id, so that a sid or a
+// login is bound to its url and can still be found by id alone.
+function boundKey(...parts: string[]): string {
+  return JSON.stringify(parts);
 }
 
-function loadSession(instanceId: string): string | null {
+function keyPrefix(instanceId: string): string {
+  return boundKey(instanceId).slice(0, -1) + ",";
+}
+
+function sessionKey(instance: PiholeInstance): string {
+  return SESSION_KEY_PFX + boundKey(instance.id, instance.url);
+}
+
+// FTL's session timeout slides with each request, so the sid is kept until the
+// server rejects it.
+function loadSession(instance: PiholeInstance): string | null {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY_PFX + instanceId);
-    if (!raw) return null;
-    const cached = JSON.parse(raw) as CachedSession;
-    if (Date.now() >= cached.expires) {
-      sessionStorage.removeItem(SESSION_KEY_PFX + instanceId);
-      return null;
-    }
-    return cached.sid;
+    return sessionStorage.getItem(sessionKey(instance));
   } catch {
     return null;
   }
 }
 
-function saveSession(instanceId: string, sid: string, ttlMs: number): void {
+function saveSession(instance: PiholeInstance, sid: string): void {
   try {
-    const entry: CachedSession = { sid, expires: Date.now() + ttlMs };
-    sessionStorage.setItem(SESSION_KEY_PFX + instanceId, JSON.stringify(entry));
+    sessionStorage.setItem(sessionKey(instance), sid);
   } catch {
     // ignore
   }
 }
 
-function dropSession(instanceId: string): void {
+function dropSession(instance: PiholeInstance): void {
   try {
-    sessionStorage.removeItem(SESSION_KEY_PFX + instanceId);
+    sessionStorage.removeItem(sessionKey(instance));
   } catch {
     // ignore
   }
@@ -79,32 +81,26 @@ function v6Client(instance: PiholeInstance): AxiosInstance {
     timeout: 10_000,
   });
   client.interceptors.request.use((cfg) => {
-    const sid = loadSession(instance.id);
+    const sid = loadSession(instance);
     if (sid) cfg.headers["X-FTL-SID"] = sid;
     return cfg;
   });
   return client;
 }
 
-async function login(
-  instance: PiholeInstance,
-): Promise<{ sid: string; ttlMs: number }> {
+async function login(instance: PiholeInstance): Promise<string> {
   if (instance.legacyV5) throw new Error(LEGACY_V5_MESSAGE);
   const client = axios.create({
     baseURL: baseURL(instance.url),
     timeout: 10_000,
   });
   const { data } = await client.post<{
-    session?: { sid?: string; valid?: boolean; validity?: number };
+    session?: { sid?: string };
   }>("/api/auth", { password: instance.apiToken });
 
   const sid = data?.session?.sid;
   if (!sid) throw new Error("v6 auth failed — check your Pi-hole web password");
-
-  const serverTtlMs = data.session?.validity
-    ? data.session.validity * 1000
-    : SESSION_TTL_MS;
-  return { sid, ttlMs: Math.max(serverTtlMs - 5 * 60 * 1000, 60_000) };
+  return sid;
 }
 
 // FTL has only 16 API seats, so a session that is no longer used is deleted.
@@ -130,31 +126,40 @@ function sessionEpoch(instanceId: string): number {
 
 async function ensureV6Session(instance: PiholeInstance): Promise<string> {
   if (instance.legacyV5) throw new Error(LEGACY_V5_MESSAGE);
-  const existing = loadSession(instance.id);
+  const existing = loadSession(instance);
   if (existing) return existing;
 
-  const pending = pendingLogins.get(instance.id);
+  const key = boundKey(instance.id, instance.url, instance.apiToken);
+  const pending = pendingLogins.get(key);
   if (pending) return pending;
 
   const epoch = sessionEpoch(instance.id);
   const attempt: Promise<string> = (async () => {
-    const { sid, ttlMs } = await login(instance);
+    const sid = await login(instance);
     if (epoch !== sessionEpoch(instance.id)) {
       await logout(instance, sid);
       throw new Error("Session ended during login");
     }
-    saveSession(instance.id, sid, ttlMs);
+    saveSession(instance, sid);
     return sid;
   })().finally(() => {
-    if (pendingLogins.get(instance.id) === attempt)
-      pendingLogins.delete(instance.id);
+    if (pendingLogins.get(key) === attempt) pendingLogins.delete(key);
   });
-  pendingLogins.set(instance.id, attempt);
+  pendingLogins.set(key, attempt);
   return attempt;
 }
 
 function clearV6Session(instanceId: string): void {
-  dropSession(instanceId);
+  const prefix = SESSION_KEY_PFX + keyPrefix(instanceId);
+  try {
+    // Backwards, because a removal shifts the later keys down.
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
+    }
+  } catch {
+    // ignore
+  }
 }
 
 // ─── Error normalisation ──────────────────────────────────────────────────────
@@ -216,7 +221,7 @@ async function withSession<T>(
       ?.status;
     if (status === 401 && epoch === sessionEpoch(instance.id)) {
       // A parallel call may already have replaced the rejected session.
-      if (loadSession(instance.id) === sid) clearV6Session(instance.id);
+      if (loadSession(instance) === sid) dropSession(instance);
       await ensureV6Session(instance);
       return fn(v6Client(instance));
     }
@@ -660,7 +665,7 @@ const PiholeApiService = {
     const start = Date.now();
     let sid: string | undefined;
     try {
-      ({ sid } = await login(instance));
+      sid = await login(instance);
       await fetchSummary(
         axios.create({
           baseURL: baseURL(instance.url),
@@ -679,10 +684,12 @@ const PiholeApiService = {
   },
 
   async endSession(instance: PiholeInstance): Promise<void> {
-    const sid = loadSession(instance.id);
+    const sid = loadSession(instance);
     sessionEpochs.set(instance.id, sessionEpoch(instance.id) + 1);
-    pendingLogins.delete(instance.id);
-    clearV6Session(instance.id);
+    for (const key of pendingLogins.keys()) {
+      if (key.startsWith(keyPrefix(instance.id))) pendingLogins.delete(key);
+    }
+    dropSession(instance);
     if (sid && !instance.legacyV5) await logout(instance, sid);
   },
 
