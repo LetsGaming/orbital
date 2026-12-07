@@ -86,11 +86,10 @@ function v6Client(instance: PiholeInstance): AxiosInstance {
   return client;
 }
 
-async function ensureV6Session(instance: PiholeInstance): Promise<string> {
+async function login(
+  instance: PiholeInstance,
+): Promise<{ sid: string; ttlMs: number }> {
   if (instance.legacyV5) throw new Error(LEGACY_V5_MESSAGE);
-  const existing = loadSession(instance.id);
-  if (existing) return existing;
-
   const client = axios.create({
     baseURL: baseURL(instance.url),
     timeout: 10_000,
@@ -105,10 +104,53 @@ async function ensureV6Session(instance: PiholeInstance): Promise<string> {
   const serverTtlMs = data.session?.validity
     ? data.session.validity * 1000
     : SESSION_TTL_MS;
-  const ttl = Math.max(serverTtlMs - 5 * 60 * 1000, 60_000);
+  return { sid, ttlMs: Math.max(serverTtlMs - 5 * 60 * 1000, 60_000) };
+}
 
-  saveSession(instance.id, sid, ttl);
-  return sid;
+// FTL has only 16 API seats, so a session that is no longer used is deleted.
+async function logout(instance: PiholeInstance, sid: string): Promise<void> {
+  try {
+    const client = axios.create({
+      baseURL: baseURL(instance.url),
+      timeout: 10_000,
+    });
+    await client.delete("/api/auth", { headers: { "X-FTL-SID": sid } });
+  } catch {
+    // The server expires the session on its own.
+  }
+}
+
+const pendingLogins = new Map<string, Promise<string>>();
+// Counts endSession calls per instance, to detect work that started before one.
+const sessionEpochs = new Map<string, number>();
+
+function sessionEpoch(instanceId: string): number {
+  return sessionEpochs.get(instanceId) ?? 0;
+}
+
+async function ensureV6Session(instance: PiholeInstance): Promise<string> {
+  if (instance.legacyV5) throw new Error(LEGACY_V5_MESSAGE);
+  const existing = loadSession(instance.id);
+  if (existing) return existing;
+
+  const pending = pendingLogins.get(instance.id);
+  if (pending) return pending;
+
+  const epoch = sessionEpoch(instance.id);
+  const attempt: Promise<string> = (async () => {
+    const { sid, ttlMs } = await login(instance);
+    if (epoch !== sessionEpoch(instance.id)) {
+      await logout(instance, sid);
+      throw new Error("Session ended during login");
+    }
+    saveSession(instance.id, sid, ttlMs);
+    return sid;
+  })().finally(() => {
+    if (pendingLogins.get(instance.id) === attempt)
+      pendingLogins.delete(instance.id);
+  });
+  pendingLogins.set(instance.id, attempt);
+  return attempt;
 }
 
 function clearV6Session(instanceId: string): void {
@@ -140,14 +182,16 @@ async function v6Call<T>(
   instance: PiholeInstance,
   fn: (client: AxiosInstance) => Promise<T>,
 ): Promise<T> {
-  await ensureV6Session(instance);
+  const epoch = sessionEpoch(instance.id);
+  const sid = await ensureV6Session(instance);
   try {
     return await fn(v6Client(instance));
   } catch (err: unknown) {
     const status = (err as { response?: { status?: number } })?.response
       ?.status;
-    if (status === 401) {
-      clearV6Session(instance.id);
+    if (status === 401 && epoch === sessionEpoch(instance.id)) {
+      // A parallel call may already have replaced the rejected session.
+      if (loadSession(instance.id) === sid) clearV6Session(instance.id);
       await ensureV6Session(instance);
       return fn(v6Client(instance));
     }
@@ -184,47 +228,51 @@ function v6QueryStatus(status: string | number): QueryStatus {
   return "allowed";
 }
 
+async function fetchSummary(client: AxiosInstance): Promise<PiholeSummary> {
+  // Both requests share the same authenticated session.
+  // Do NOT catch the blocking request silently: a swallowed auth error
+  // would always default to "enabled" and mask the real problem.
+  const [summaryRes, blockingRes] = await Promise.all([
+    client.get<{
+      queries: {
+        total: number;
+        blocked: number;
+        percent_blocked: number;
+        forwarded?: number;
+        cached?: number;
+      };
+      clients: { active: number; total: number };
+      gravity: { domains_being_blocked: number; last_update?: number };
+    }>("/api/stats/summary"),
+    client.get<{ blocking: "enabled" | "disabled" }>("/api/dns/blocking"),
+  ]);
+  const d = summaryRes.data;
+  if (!d?.queries || !d.clients || !d.gravity)
+    throw new Error("Connected but invalid response");
+  return {
+    status:
+      blockingRes.data.blocking === "enabled" ? "enabled" : "disabled",
+    dns_queries_today: d.queries.total,
+    ads_blocked_today: d.queries.blocked,
+    ads_percentage_today: d.queries.percent_blocked,
+    domains_being_blocked: d.gravity.domains_being_blocked,
+    unique_clients: d.clients.active,
+    queries_cached: d.queries.cached,
+    queries_forwarded: d.queries.forwarded,
+    ...(d.gravity.last_update != null && {
+      gravity_last_updated: {
+        absolute: d.gravity.last_update,
+        relative: { days: 0, hours: 0, minutes: 0 },
+      },
+    }),
+  } as PiholeSummary;
+}
+
 // ─── Service ──────────────────────────────────────────────────────────────────
 
 const PiholeApiService = {
   async getSummary(instance: PiholeInstance): Promise<PiholeSummary> {
-    return v6Call(instance, async (client) => {
-      // Both requests share the same authenticated session from v6Call.
-      // Do NOT catch the blocking request silently: a swallowed auth error
-      // would always default to "enabled" and mask the real problem.
-      const [summaryRes, blockingRes] = await Promise.all([
-        client.get<{
-          queries: {
-            total: number;
-            blocked: number;
-            percent_blocked: number;
-            forwarded?: number;
-            cached?: number;
-          };
-          clients: { active: number; total: number };
-          gravity: { domains_being_blocked: number; last_update?: number };
-        }>("/api/stats/summary"),
-        client.get<{ blocking: "enabled" | "disabled" }>("/api/dns/blocking"),
-      ]);
-      const d = summaryRes.data;
-      return {
-        status:
-          blockingRes.data.blocking === "enabled" ? "enabled" : "disabled",
-        dns_queries_today: d.queries.total,
-        ads_blocked_today: d.queries.blocked,
-        ads_percentage_today: d.queries.percent_blocked,
-        domains_being_blocked: d.gravity.domains_being_blocked,
-        unique_clients: d.clients.active,
-        queries_cached: d.queries.cached,
-        queries_forwarded: d.queries.forwarded,
-        ...(d.gravity.last_update != null && {
-          gravity_last_updated: {
-            absolute: d.gravity.last_update,
-            relative: { days: 0, hours: 0, minutes: 0 },
-          },
-        }),
-      } as PiholeSummary;
-    });
+    return v6Call(instance, fetchSummary);
   },
 
   async getStatus(
@@ -582,23 +630,32 @@ const PiholeApiService = {
     instance: PiholeInstance,
   ): Promise<ConnectionTestResult> {
     const start = Date.now();
+    let sid: string | undefined;
     try {
-      const data = await PiholeApiService.getSummary(instance);
+      ({ sid } = await login(instance));
+      await fetchSummary(
+        axios.create({
+          baseURL: baseURL(instance.url),
+          timeout: 10_000,
+          headers: { "X-FTL-SID": sid },
+        }),
+      );
       const latencyMs = Date.now() - start;
-      if (!data || data.status === undefined)
-        return {
-          ok: false,
-          message: "Connected but invalid response",
-          latencyMs,
-        };
       return { ok: true, message: "Connection successful", latencyMs };
     } catch (err) {
       const latencyMs = Date.now() - start;
-      const status = (err as any)?.response?.status;
-      if (status === 401 || status === 403)
-        clearV6Session(instance.id);
       return { ok: false, message: errorMessage(err), latencyMs };
+    } finally {
+      if (sid) await logout(instance, sid);
     }
+  },
+
+  async endSession(instance: PiholeInstance): Promise<void> {
+    const sid = loadSession(instance.id);
+    sessionEpochs.set(instance.id, sessionEpoch(instance.id) + 1);
+    pendingLogins.delete(instance.id);
+    clearV6Session(instance.id);
+    if (sid && !instance.legacyV5) await logout(instance, sid);
   },
 
   formatUptime(seconds: number | null): string | null {

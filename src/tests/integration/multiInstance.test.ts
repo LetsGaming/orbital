@@ -71,6 +71,7 @@ describe("Workflow: Add instance and refresh", () => {
       url: "http://pi.hole",
       apiToken: "tok",
     });
+    await flushPromises();
     await store.refreshAll();
     expect(store.instances[0].status).toBe("online");
     expect(store.summaryData[store.instances[0].id]).toBeDefined();
@@ -106,6 +107,7 @@ describe("Workflow: Multiple instances aggregate", () => {
       url: "http://pi.b",
       apiToken: "tok",
     });
+    await flushPromises();
     await store.refreshAll();
     expect(store.onlineCount).toBe(2);
     expect(store.offlineCount).toBe(0);
@@ -282,6 +284,7 @@ describe("Edge cases", () => {
       url: "http://pi.hole",
       apiToken: "tok",
     });
+    await flushPromises();
     await Promise.all([store.refreshAll(), store.refreshAll()]);
     expect(store.instances[0].status).toBe("online");
   });

@@ -232,6 +232,14 @@ export const useInstanceStore = defineStore("instance", {
       // The edit form blanks a legacy token, so a non-empty value is user input.
       if (updates.apiToken) updated.legacyV5 = false;
 
+      const previous = this.instances[idx];
+      if (
+        updated.url !== previous.url ||
+        updated.apiToken !== previous.apiToken
+      ) {
+        void PiholeApiService.endSession(previous);
+      }
+
       const next = [...this.instances];
       next[idx] = updated;
       this.instances = next;
@@ -241,6 +249,8 @@ export const useInstanceStore = defineStore("instance", {
     },
 
     removeInstance(id: string): void {
+      const removed = this.instances.find((i) => i.id === id);
+      if (removed) void PiholeApiService.endSession(removed);
       this.instances = this.instances.filter((i) => i.id !== id);
 
       const { [id]: _s, ...s } = this.summaryData;

@@ -22,6 +22,7 @@ vi.mock("@/services/piholeApi", () => ({
       message: "Connection successful",
       latencyMs: 12,
     }),
+    endSession: vi.fn(),
     errorMessage: (e: unknown) => (e as Error)?.message ?? "Error",
   },
 }));

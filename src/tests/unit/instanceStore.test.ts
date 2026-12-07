@@ -19,6 +19,7 @@ vi.mock("@/services/piholeApi", () => ({
     enableBlocking: vi.fn(),
     disableBlocking: vi.fn(),
     testConnection: vi.fn(),
+    endSession: vi.fn(),
     errorMessage: (err: unknown) => (err as Error)?.message ?? "Unknown error",
   },
 }));

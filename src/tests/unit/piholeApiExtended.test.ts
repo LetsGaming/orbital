@@ -278,7 +278,10 @@ describe("PiholeApiService.testConnection", () => {
 
   it("returns ok:false when response invalid", async () => {
     mockCreate({ "/api/stats/summary": { something: "else" } });
-    expect((await PiholeApiService.testConnection(inst)).ok).toBe(false);
+    expect(await PiholeApiService.testConnection(inst)).toMatchObject({
+      ok: false,
+      message: "Connected but invalid response",
+    });
   });
 
   it("returns ok:false on network error", async () => {
