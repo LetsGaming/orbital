@@ -178,7 +178,7 @@ export const useInstanceStore = defineStore("instance", {
         if (!raw) return;
         const parsed = JSON.parse(raw) as PersistedState;
         const records = Array.isArray(parsed?.instances)
-          ? parsed.instances.filter(isStoredInstance)
+          ? (parsed.instances as unknown[]).filter(isStoredInstance)
           : [];
         this.instances = records.map(({ apiVersion, ...instance }) => ({
           ...(instance as PiholeInstance),
