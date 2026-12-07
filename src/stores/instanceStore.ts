@@ -263,6 +263,7 @@ export const useInstanceStore = defineStore("instance", {
     },
 
     removeCorruptBackup(): void {
+      localStorage.removeItem(STORAGE_KEY);
       localStorage.removeItem(CORRUPT_BACKUP_KEY);
       this._saveBlocked = false;
     },

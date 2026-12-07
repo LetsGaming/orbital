@@ -741,6 +741,14 @@ describe("instanceStore blocking results", () => {
 });
 
 describe("corrupt stored instances", () => {
+  it("clearing removes the unreadable stored value too", () => {
+    localStorage.setItem("orbital_instances", "not-json{{{");
+    const s = useInstanceStore();
+    s._loadFromStorage();
+    s.removeCorruptBackup();
+    expect(localStorage.getItem("orbital_instances")).toBeNull();
+  });
+
   const KEY = "orbital_instances";
   const BACKUP = "orbital_instances_corrupt";
   const valid = { id: "a", url: "http://a", apiVersion: "v6" };
