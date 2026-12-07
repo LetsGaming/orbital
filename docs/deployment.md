@@ -42,6 +42,8 @@ Caddy:
 }
 ```
 
+Your browser keeps instances and passwords per address (scheme, host and port). If you move Orbital to another address, it starts empty. Use **Export Config** before you change the address, then **Import Config** at the new one.
+
 ## Connection to Pi-hole
 
 The browser of each user calls each Pi-hole directly. The web server that hosts Orbital never contacts a Pi-hole.

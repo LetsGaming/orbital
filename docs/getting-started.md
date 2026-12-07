@@ -42,7 +42,7 @@ Each instance has **Test**, **Edit** and **Remove** buttons. Remove asks first. 
 
 **Export Config** writes your instances and settings to a JSON file. The file contains your passwords in plain text. Orbital warns you before the download. Keep the file private.
 
-**Import Config** checks the whole file first. If one entry is invalid, nothing is imported. Each instance needs a name, a password field and an `http` or `https` URL. An instance with a URL that you already have is skipped. Valid settings in the file replace your current settings.
+**Import Config** checks the whole file first. If one entry is invalid, nothing is imported. Each instance needs a name, a password field and an `http` or `https` URL. A hand-written entry also needs `"apiVersion": "v6"`, otherwise it is flagged as a v5 entry. An instance with a URL that you already have is skipped. Valid settings in the file replace your current settings.
 
 ## Entries from Pi-hole v5
 
