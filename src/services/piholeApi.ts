@@ -15,6 +15,9 @@ import type {
   PiholeVersions,
   ConnectionTestResult,
 } from "@/types/api";
+import type { SyncItem } from "@/services/syncService";
+
+type ListUpdate = Pick<SyncItem, "comment" | "enabled" | "groups">;
 
 // ─── v6 Session cache ─────────────────────────────────────────────────────────
 
@@ -197,6 +200,37 @@ export function expectArray<T>(value: unknown, what: string): T[] {
   if (!Array.isArray(value))
     throw new Error(`Unexpected response from Pi-hole (${what})`);
   return value as T[];
+}
+
+function expectItems<T>(value: unknown, what: string, nameKey: string): T[] {
+  const items = expectArray<Record<string, unknown> | null>(value, what);
+  const valid = items.every(
+    (item) =>
+      typeof item?.[nameKey] === "string" &&
+      item[nameKey] !== "" &&
+      typeof item.enabled === "boolean" &&
+      (item.groups === undefined ||
+        (Array.isArray(item.groups) &&
+          item.groups.every((g) => typeof g === "number"))),
+  );
+  if (!valid) throw new Error(`Unexpected response from Pi-hole (${what})`);
+  return items as T[];
+}
+
+// A write can answer 2xx and still have failed for an item.
+function expectWritten(data: unknown, fallback: string): void {
+  if (!data || typeof data !== "object") throw new Error(fallback);
+  const { error, processed } = data as {
+    error?: { message?: string };
+    processed?: { errors?: Array<{ error?: string }> };
+  };
+  if (error) throw new Error(error.message ?? fallback);
+  if (processed?.errors?.length)
+    throw new Error(processed.errors[0]?.error ?? fallback);
+}
+
+function dnsHostPath(line: string): string {
+  return `/api/config/dns/hosts/${encodeURIComponent(line)}`;
 }
 
 function toCelsius(value: number, unit?: string): number {
@@ -460,20 +494,24 @@ const PiholeApiService = {
       const { data } = await client.get<{ lists?: unknown }>("/api/lists", {
         params: { type: "block" },
       });
-      return expectArray<{
+      return expectItems<{
         id: number;
         address: string;
         enabled: boolean;
         comment: string;
+        groups?: number[];
         type?: string;
         number?: number;
-      }>(data?.lists, "adlists").map((l) => ({
-        id: l.id,
-        address: l.address,
-        enabled: l.enabled ? 1 : 0,
-        comment: l.comment ?? "",
-        number: l.number,
-      }));
+      }>(data?.lists, "adlists", "address")
+        .filter((l) => !l.type || l.type === "block")
+        .map((l) => ({
+          id: l.id,
+          address: l.address,
+          enabled: l.enabled ? 1 : 0,
+          comment: l.comment ?? "",
+          groups: l.groups,
+          number: l.number,
+        }));
     });
   },
 
@@ -481,15 +519,30 @@ const PiholeApiService = {
     instance: PiholeInstance,
     url: string,
     comment = "",
+    enabled = true,
   ): Promise<void> {
     return v6Call(instance, async (client) => {
-      const { data } = await client.post<{ error?: { message?: string } }>(
+      const { data } = await client.post(
         "/api/lists",
-        { address: url, comment, enabled: true },
+        { address: url, comment, enabled },
         { params: { type: "block" } },
       );
-      if (data.error)
-        throw new Error(data.error.message ?? "Failed to add adlist");
+      expectWritten(data, "Failed to add adlist");
+    });
+  },
+
+  async updateAdlist(
+    instance: PiholeInstance,
+    url: string,
+    { comment, enabled, groups }: ListUpdate,
+  ): Promise<void> {
+    return v6Call(instance, async (client) => {
+      const { data } = await client.put(
+        `/api/lists/${encodeURIComponent(url)}`,
+        { comment, enabled, groups },
+        { params: { type: "block" } },
+      );
+      expectWritten(data, "Failed to update adlist");
     });
   },
 
@@ -526,14 +579,15 @@ const PiholeApiService = {
       // Pi-hole v6 ignores ?type and ?kind query params, so use path segments
       // instead. Filter client-side as a safety net in case the endpoint
       // returns mixed results (e.g. regex entries alongside exact ones).
-      return expectArray<{
+      return expectItems<{
         id: number;
         domain: string;
         enabled: boolean;
         comment: string;
+        groups?: number[];
         type?: string;
         kind?: string;
-      }>(data?.domains, "domain list")
+      }>(data?.domains, "domain list", "domain")
         .filter(
           (d) => (!d.type || d.type === type) && (!d.kind || d.kind === kind),
         )
@@ -542,6 +596,7 @@ const PiholeApiService = {
           domain: d.domain,
           enabled: d.enabled ? 1 : 0,
           comment: d.comment ?? "",
+          groups: d.groups,
         }));
     });
   },
@@ -551,15 +606,32 @@ const PiholeApiService = {
     listType: DomainListType,
     domain: string,
     comment = "",
+    enabled = true,
   ): Promise<void> {
     const { type, kind } = PiholeApiService._v6ListType(listType);
     return v6Call(instance, async (client) => {
-      const { data } = await client.post<{ error?: { message?: string } }>(
-        `/api/domains/${type}/${kind}`,
-        { domain, comment, enabled: true },
+      const { data } = await client.post(`/api/domains/${type}/${kind}`, {
+        domain,
+        comment,
+        enabled,
+      });
+      expectWritten(data, "Failed to add domain");
+    });
+  },
+
+  async updateListEntry(
+    instance: PiholeInstance,
+    listType: DomainListType,
+    domain: string,
+    { comment, enabled, groups }: ListUpdate,
+  ): Promise<void> {
+    const { type, kind } = PiholeApiService._v6ListType(listType);
+    return v6Call(instance, async (client) => {
+      const { data } = await client.put(
+        `/api/domains/${type}/${kind}/${encodeURIComponent(domain)}`,
+        { comment, enabled, groups },
       );
-      if (data.error)
-        throw new Error(data.error.message ?? "Failed to add domain");
+      expectWritten(data, "Failed to update domain");
     });
   },
 
@@ -573,6 +645,33 @@ const PiholeApiService = {
       await client.delete(
         `/api/domains/${type}/${kind}/${encodeURIComponent(domain)}`,
       );
+    });
+  },
+
+  async getLocalDns(instance: PiholeInstance): Promise<string[]> {
+    return v6Call(instance, async (client) => {
+      const { data } = await client.get<{
+        config?: { dns?: { hosts?: unknown } };
+      }>("/api/config/dns/hosts");
+      const lines = expectArray<unknown>(
+        data?.config?.dns?.hosts,
+        "local DNS records",
+      );
+      if (!lines.every((l) => typeof l === "string" && /\S\s+\S/.test(l)))
+        throw new Error("Unexpected response from Pi-hole (local DNS records)");
+      return lines as string[];
+    });
+  },
+
+  async addLocalDns(instance: PiholeInstance, line: string): Promise<void> {
+    return v6Call(instance, async (client) => {
+      await client.put(dnsHostPath(line));
+    });
+  },
+
+  async removeLocalDns(instance: PiholeInstance, line: string): Promise<void> {
+    return v6Call(instance, async (client) => {
+      await client.delete(dnsHostPath(line));
     });
   },
 

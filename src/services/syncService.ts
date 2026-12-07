@@ -1,32 +1,14 @@
 /**
- * Sync Service
+ * Copies selected categories from a source Pi-hole to target Pi-holes.
+ * planSync only reads. applySync writes the plan.
  *
- * Syncs selected data categories from one Pi-hole "source" instance to one or
- * more "target" instances.  Supported categories:
- *
- *   adlists      — block-list URLs (enabled state + comment preserved)
- *   black        — exact deny-list
- *   white        — exact allow-list
- *   regex_black  — regex deny-list
- *   regex_white  — regex allow-list
- *   local_dns    : custom A/AAAA records  (GET /api/config/dns/hosts)
- *
- * Two strategies:
- *   merge     — additive only, never removes entries that exist on the target
- *               but not on the source (safe default)
- *   overwrite — makes the target an exact mirror of the source: removes
- *               entries not present on the source, then adds missing ones
- *               (destructive — user must confirm in the UI)
- *
- * Progress is reported via a callback so the UI can render live updates.
+ * Invariant: a change is planned only from a source list and a target list that
+ * were both read and have the expected shape.
  */
 
 import type { PiholeInstance } from "@/types/instance";
-import type { Adlist, DomainEntry, DomainListType } from "@/types/api";
-import PiholeApiService, {
-  _v6Client,
-  ensureV6Session,
-} from "@/services/piholeApi";
+import type { DomainListType } from "@/types/api";
+import PiholeApiService, { errorMessage } from "@/services/piholeApi";
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -48,10 +30,36 @@ export interface SyncOptions {
   /** Which data categories to sync */
   categories: SyncCategory[];
   /**
-   * merge     = only add entries missing on the target (default, safe)
-   * overwrite = delete entries not on the source, then add missing ones
+   * merge     = add and update, never remove (default)
+   * overwrite = also remove target entries that are not on the source
    */
   mode: SyncMode;
+}
+
+export interface SyncItem {
+  /** Adlist address, domain, or DNS line with single spaces */
+  key: string;
+  enabled: boolean;
+  comment: string;
+  groups?: number[];
+  /** DNS line as stored on the target. A delete must match it exactly. */
+  raw?: string;
+}
+
+export interface SyncChange {
+  category: SyncCategory;
+  add: SyncItem[];
+  update: SyncItem[];
+  remove: SyncItem[];
+  unchanged: number;
+  emptySource: boolean;
+  error?: string;
+}
+
+export interface TargetPlan {
+  targetId: string;
+  targetName: string;
+  changes: SyncChange[];
 }
 
 export type SyncStepStatus = "pending" | "running" | "done" | "error" | "skipped";
@@ -62,6 +70,7 @@ export interface SyncStep {
   status: SyncStepStatus;
   detail?: string;
   added?: number;
+  updated?: number;
   removed?: number;
   skipped?: number;
 }
@@ -75,300 +84,221 @@ export interface SyncResult {
 
 export type SyncProgressCallback = (results: SyncResult[]) => void;
 
-// ─── Local DNS types ──────────────────────────────────────────────────────────
+// ─── Category access ──────────────────────────────────────────────────────────
 
-export interface LocalDnsRecord {
-  domain: string;
-  ip: string;
+const LABELS: Record<SyncCategory, string> = {
+  adlists: "Adlists",
+  black: "Exact blocklist",
+  white: "Exact allowlist",
+  regex_black: "Regex blocklist",
+  regex_white: "Regex allowlist",
+  local_dns: "Local DNS records",
+};
+
+interface CategoryApi {
+  read(i: PiholeInstance): Promise<SyncItem[]>;
+  add(i: PiholeInstance, item: SyncItem): Promise<void>;
+  update(i: PiholeInstance, item: SyncItem): Promise<void>;
+  remove(i: PiholeInstance, item: SyncItem): Promise<void>;
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
+const adlistApi: CategoryApi = {
+  read: async (i) =>
+    (await PiholeApiService.getAdlists(i)).map((l) => ({
+      key: l.address,
+      enabled: !!l.enabled,
+      comment: l.comment,
+      groups: l.groups,
+    })),
+  add: (i, item) =>
+    PiholeApiService.addAdlist(i, item.key, item.comment, item.enabled),
+  update: (i, item) => PiholeApiService.updateAdlist(i, item.key, item),
+  remove: (i, item) => PiholeApiService.removeAdlist(i, item.key),
+};
 
-function stepId(targetId: string, category: SyncCategory): string {
-  return `${targetId}::${category}`;
-}
+const domainApi = (type: DomainListType): CategoryApi => ({
+  read: async (i) =>
+    (await PiholeApiService.getList(i, type)).map((d) => ({
+      key: d.domain,
+      enabled: !!d.enabled,
+      comment: d.comment,
+      groups: d.groups,
+    })),
+  add: (i, item) =>
+    PiholeApiService.addToList(i, type, item.key, item.comment, item.enabled),
+  update: (i, item) =>
+    PiholeApiService.updateListEntry(i, type, item.key, item),
+  remove: (i, item) => PiholeApiService.removeFromList(i, type, item.key),
+});
 
-function categoryLabel(cat: SyncCategory): string {
-  const labels: Record<SyncCategory, string> = {
-    adlists: "Adlists",
-    black: "Exact blocklist",
-    white: "Exact allowlist",
-    regex_black: "Regex blocklist",
-    regex_white: "Regex allowlist",
-    local_dns: "Local DNS records",
-  };
-  return labels[cat];
-}
+const localDnsApi: CategoryApi = {
+  read: async (i) =>
+    (await PiholeApiService.getLocalDns(i)).map((raw) => ({
+      key: raw.trim().split(/\s+/).join(" "),
+      enabled: true,
+      comment: "",
+      raw,
+    })),
+  add: (i, item) => PiholeApiService.addLocalDns(i, item.key),
+  // A DNS line is its own identity, so it is never planned for an update.
+  update: async () => {},
+  remove: (i, item) => PiholeApiService.removeLocalDns(i, item.raw ?? item.key),
+};
 
-// ─── Local DNS API ────────────────────────────────────────────────────────────
+const CATEGORY_API: Record<SyncCategory, CategoryApi> = {
+  adlists: adlistApi,
+  black: domainApi("black"),
+  white: domainApi("white"),
+  regex_black: domainApi("regex_black"),
+  regex_white: domainApi("regex_white"),
+  local_dns: localDnsApi,
+};
 
-async function getLocalDns(instance: PiholeInstance): Promise<LocalDnsRecord[]> {
-  await ensureV6Session(instance);
-  const client = _v6Client(instance);
-  try {
-    const { data } = await client.get<{
-      config?: { dns?: { hosts?: string[] } };
-    }>("/api/config/dns/hosts");
-    const hosts = data?.config?.dns?.hosts ?? [];
-    return hosts.flatMap((line) => {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length < 2) return [];
-      const [ip, ...domains] = parts;
-      return domains.map((domain) => ({ domain, ip }));
-    });
-  } catch {
-    return [];
-  }
-}
+// ─── Plan ─────────────────────────────────────────────────────────────────────
 
-async function addLocalDnsRecord(
+type Read = { items: SyncItem[] } | { error: string };
+
+async function read(
   instance: PiholeInstance,
-  record: LocalDnsRecord,
-): Promise<void> {
-  await ensureV6Session(instance);
-  const client = _v6Client(instance);
-  // v6 stores custom DNS hosts as plain-text lines ("ip domain").
-  // The correct endpoint is PUT /api/config/dns/hosts/{entry} where the
-  // entry is the URL-encoded "ip domain" line.
-  const entry = encodeURIComponent(`${record.ip} ${record.domain}`);
+  category: SyncCategory,
+  side: "source" | "target",
+): Promise<Read> {
   try {
-    await client.put(`/api/config/dns/hosts/${entry}`);
-  } catch (err: unknown) {
-    // Pi-hole returns 201 Created, but browsers block reading the CORS
-    // preflight response, so Axios throws even though the PUT succeeded.
-    // Treat any network error on this call as success; real failures
-    // (404, 401, 500) will surface as HTTP errors before the CORS block.
-    const status = (err as { response?: { status?: number } })?.response?.status;
-    if (status !== undefined) throw err;
+    return { items: await CATEGORY_API[category].read(instance) };
+  } catch (err) {
+    return { error: `Failed to read from ${side}: ${errorMessage(err)}` };
   }
 }
 
-async function removeLocalDnsRecord(
-  instance: PiholeInstance,
-  record: LocalDnsRecord,
-): Promise<void> {
-  await ensureV6Session(instance);
-  const client = _v6Client(instance);
-  const entry = encodeURIComponent(`${record.ip} ${record.domain}`);
-  await client.delete(`/api/config/dns/hosts/${entry}`);
-}
-
-// ─── Per-category fetch from source ──────────────────────────────────────────
-
-async function fetchSourceData(
-  source: PiholeInstance,
+function diff(
   category: SyncCategory,
-): Promise<Adlist[] | DomainEntry[] | LocalDnsRecord[]> {
-  switch (category) {
-    case "adlists":
-      return PiholeApiService.getAdlists(source);
-    case "black":
-    case "white":
-    case "regex_black":
-    case "regex_white":
-      return PiholeApiService.getList(source, category as DomainListType);
-    case "local_dns":
-      return getLocalDns(source);
-  }
-}
-
-// ─── Per-category sync to a single target ────────────────────────────────────
-
-async function syncCategory(
-  category: SyncCategory,
-  sourceData: Adlist[] | DomainEntry[] | LocalDnsRecord[],
-  target: PiholeInstance,
+  source: Read,
+  target: Read,
   mode: SyncMode,
-): Promise<{ added: number; removed: number; skipped: number }> {
-  let added = 0;
-  let removed = 0;
-  let skipped = 0;
+): SyncChange {
+  const change: SyncChange = {
+    category,
+    add: [],
+    update: [],
+    remove: [],
+    unchanged: 0,
+    emptySource: false,
+  };
+  if ("error" in source) return { ...change, error: source.error };
+  if ("error" in target) return { ...change, error: target.error };
 
-  // ── Adlists ──────────────────────────────────────────────────────────────
-  if (category === "adlists") {
-    const srcLists = sourceData as Adlist[];
-    const existingLists = await PiholeApiService.getAdlists(target);
-    const srcUrls = new Set(srcLists.map((l) => l.address));
-    const existingUrls = new Set(existingLists.map((l) => l.address));
+  const wanted = new Map(source.items.map((item) => [item.key, item]));
+  const existing = new Map(target.items.map((item) => [item.key, item]));
+  change.emptySource = wanted.size === 0;
 
-    if (mode === "overwrite") {
-      for (const existing of existingLists) {
-        if (!srcUrls.has(existing.address)) {
-          await PiholeApiService.removeAdlist(target, existing.address);
-          removed++;
-        }
-      }
-    }
-
-    for (const list of srcLists) {
-      if (existingUrls.has(list.address)) {
-        skipped++;
-        continue;
-      }
-      await PiholeApiService.addAdlist(target, list.address, list.comment ?? "");
-      added++;
-    }
-    return { added, removed, skipped };
+  for (const { key, enabled, comment } of wanted.values()) {
+    const current = existing.get(key);
+    if (!current) change.add.push({ key, enabled, comment });
+    else if (current.enabled !== enabled || current.comment !== comment)
+      change.update.push({ key, enabled, comment, groups: current.groups });
+    else change.unchanged++;
   }
-
-  // ── Local DNS ─────────────────────────────────────────────────────────────
-  if (category === "local_dns") {
-    const srcRecords = sourceData as LocalDnsRecord[];
-    const existingRecords = await getLocalDns(target);
-    // Key is "ip::domain" — the full record identity.
-    // A domain with a different IP is treated as a distinct record.
-    const recordKey = (r: LocalDnsRecord) => `${r.ip}::${r.domain}`;
-    const srcKeys = new Set(srcRecords.map(recordKey));
-    const existingKeys = new Set(existingRecords.map(recordKey));
-
-    if (mode === "overwrite") {
-      for (const rec of existingRecords) {
-        if (!srcKeys.has(recordKey(rec))) {
-          await removeLocalDnsRecord(target, rec);
-          removed++;
-        }
-      }
-    }
-
-    for (const rec of srcRecords) {
-      if (existingKeys.has(recordKey(rec))) {
-        skipped++;
-        continue;
-      }
-      await addLocalDnsRecord(target, rec);
-      added++;
-    }
-    return { added, removed, skipped };
-  }
-
-  // ── Domain lists (black / white / regex_black / regex_white) ─────────────
-  const srcDomains = sourceData as DomainEntry[];
-  const existingDomains = await PiholeApiService.getList(
-    target,
-    category as DomainListType,
-  );
-  const srcDomainSet = new Set(srcDomains.map((d) => d.domain));
-  const existingSet = new Set(existingDomains.map((d) => d.domain));
-
-  if (mode === "overwrite") {
-    for (const entry of existingDomains) {
-      if (!srcDomainSet.has(entry.domain)) {
-        await PiholeApiService.removeFromList(
-          target,
-          category as DomainListType,
-          entry.domain,
-        );
-        removed++;
-      }
-    }
-  }
-
-  for (const entry of srcDomains) {
-    if (existingSet.has(entry.domain)) {
-      skipped++;
-      continue;
-    }
-    await PiholeApiService.addToList(
-      target,
-      category as DomainListType,
-      entry.domain,
-      entry.comment ?? "",
-    );
-    added++;
-  }
-  return { added, removed, skipped };
+  if (mode === "overwrite")
+    change.remove = target.items.filter((item) => !wanted.has(item.key));
+  return change;
 }
 
-// ─── Main sync function ───────────────────────────────────────────────────────
+export async function planSync(options: SyncOptions): Promise<TargetPlan[]> {
+  const { source, targets, categories, mode } = options;
+  const sourceReads = new Map<SyncCategory, Read>();
+  for (const category of categories) {
+    sourceReads.set(category, await read(source, category, "source"));
+  }
 
-export async function runSync(
-  options: SyncOptions,
+  const plans: TargetPlan[] = [];
+  for (const target of targets) {
+    const changes: SyncChange[] = [];
+    for (const category of categories) {
+      const from = sourceReads.get(category)!;
+      const to =
+        "error" in from ? from : await read(target, category, "target");
+      changes.push(diff(category, from, to, mode));
+    }
+    plans.push({ targetId: target.id, targetName: target.name, changes });
+  }
+  return plans;
+}
+
+// ─── Apply ────────────────────────────────────────────────────────────────────
+
+function summary(step: SyncStep, unchanged: number): string {
+  const parts: string[] = [];
+  if (step.added) parts.push(`${step.added} added`);
+  if (step.updated) parts.push(`${step.updated} updated`);
+  if (step.removed) parts.push(`${step.removed} removed`);
+  if (parts.length === 0) return "Already up to date";
+  if (unchanged > 0) parts.push(`${unchanged} unchanged`);
+  return parts.join(", ");
+}
+
+// Stops at the first failure. Removes run last, so a failed add or update
+// leaves the old entries in place.
+async function applyChange(
+  target: PiholeInstance,
+  change: SyncChange,
+  step: SyncStep,
+): Promise<void> {
+  const category = CATEGORY_API[change.category];
+  step.added = step.updated = step.removed = 0;
+  step.skipped = change.unchanged;
+  for (const item of change.add) {
+    await category.add(target, item);
+    step.added++;
+  }
+  for (const item of change.update) {
+    await category.update(target, item);
+    step.updated++;
+  }
+  for (const item of change.remove) {
+    await category.remove(target, item);
+    step.removed++;
+  }
+}
+
+export async function applySync(
+  plans: TargetPlan[],
+  targets: PiholeInstance[],
   onProgress: SyncProgressCallback,
 ): Promise<SyncResult[]> {
-  const { source, targets, categories, mode } = options;
-
-  const results: SyncResult[] = targets.map((t) => ({
-    targetId: t.id,
-    targetName: t.name,
+  const results: SyncResult[] = plans.map((plan) => ({
+    targetId: plan.targetId,
+    targetName: plan.targetName,
     ok: true,
-    steps: categories.map((cat) => ({
-      id: stepId(t.id, cat),
-      label: categoryLabel(cat),
+    steps: plan.changes.map((change) => ({
+      id: `${plan.targetId}::${change.category}`,
+      label: LABELS[change.category],
       status: "pending" as SyncStepStatus,
     })),
   }));
+  const report = () => onProgress(structuredClone(results));
+  report();
 
-  onProgress(structuredClone(results));
+  for (const [p, plan] of plans.entries()) {
+    const result = results[p];
+    const target = targets.find((t) => t.id === plan.targetId);
 
-  // Pre-fetch all source data once
-  const sourceCache = new Map<SyncCategory, Adlist[] | DomainEntry[] | LocalDnsRecord[]>();
-
-  for (const cat of categories) {
-    try {
-      sourceCache.set(cat, await fetchSourceData(source, cat));
-    } catch (err) {
-      for (const result of results) {
-        const step = result.steps.find((s) => s.id === stepId(result.targetId, cat));
-        if (step) {
-          step.status = "error";
-          step.detail = `Failed to read from source: ${errorMsg(err)}`;
-        }
-        result.ok = false;
-      }
-      onProgress(structuredClone(results));
-    }
-  }
-
-  // Sync each target sequentially
-  for (const target of targets) {
-    const result = results.find((r) => r.targetId === target.id)!;
-
-    for (const cat of categories) {
-      const step = result.steps.find((s) => s.id === stepId(target.id, cat))!;
-
-      if (step.status === "error") continue;
-
-      const srcData = sourceCache.get(cat);
-      if (!srcData) {
-        step.status = "skipped";
-        step.detail = "Source data unavailable";
-        onProgress(structuredClone(results));
-        continue;
-      }
-
+    for (const [c, change] of plan.changes.entries()) {
+      const step = result.steps[c];
       step.status = "running";
-      onProgress(structuredClone(results));
-
+      report();
       try {
-        const { added, removed, skipped } = await syncCategory(cat, srcData, target, mode);
+        if (change.error) throw new Error(change.error);
+        if (!target) throw new Error("Target instance not found");
+        await applyChange(target, change, step);
         step.status = "done";
-        step.added = added;
-        step.removed = removed;
-        step.skipped = skipped;
-
-        const parts: string[] = [];
-        if (added > 0) parts.push(`${added} added`);
-        if (removed > 0) parts.push(`${removed} removed`);
-        if (parts.length === 0) parts.push("Already up to date");
-        else if (skipped > 0) parts.push(`${skipped} unchanged`);
-        step.detail = parts.join(", ");
+        step.detail = summary(step, change.unchanged);
       } catch (err) {
         step.status = "error";
-        step.detail = errorMsg(err);
+        step.detail = errorMessage(err);
         result.ok = false;
       }
-
-      onProgress(structuredClone(results));
+      report();
     }
   }
-
   return results;
-}
-
-function errorMsg(err: unknown): string {
-  if (err && typeof err === "object") {
-    const e = err as Record<string, unknown>;
-    if (typeof e.message === "string") return e.message;
-  }
-  return "Unknown error";
 }

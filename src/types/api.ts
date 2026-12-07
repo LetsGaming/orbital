@@ -49,6 +49,7 @@ export interface Adlist {
   address: string;
   enabled: number; // 0 | 1
   comment: string;
+  groups?: number[];
   number?: number; // domain count, may be absent
   date_added?: number;
 }
@@ -58,6 +59,7 @@ export interface DomainEntry {
   domain: string;
   enabled: number;
   comment: string;
+  groups?: number[];
   date_added?: number | null;
 }
 

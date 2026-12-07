@@ -255,7 +255,7 @@ import { useInstanceStore } from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
 import PageHeader from "@/components/ui/PageHeader.vue";
 import EmptyState from "@/components/ui/EmptyState.vue";
-import { runSync } from "@/services/syncService";
+import { planSync, applySync } from "@/services/syncService";
 import type { SyncCategory, SyncResult, SyncStep } from "@/services/syncService";
 
 interface CategoryDef {
@@ -400,17 +400,24 @@ export default defineComponent({
       this.syncResults = [];
 
       try {
-        await runSync(
-          {
-            source,
-            targets,
-            categories: [...this.selectedCategories],
-            mode: this.syncMode,
-          },
-          (results) => {
-            this.syncResults = results;
-          },
+        const plans = await planSync({
+          source,
+          targets,
+          categories: [...this.selectedCategories],
+          mode: this.syncMode,
+        });
+        const wouldEmpty = plans.some((p) =>
+          p.changes.some((c) => c.emptySource && c.remove.length > 0),
         );
+        if (wouldEmpty) {
+          this.notifications.warning(
+            "Nothing was changed: the source has an empty list, so entries on a target would all be removed",
+          );
+          return;
+        }
+        await applySync(plans, targets, (results) => {
+          this.syncResults = results;
+        });
 
         const allOk = this.syncResults.every((r) => r.ok);
         if (allOk) {
