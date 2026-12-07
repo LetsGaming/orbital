@@ -394,8 +394,9 @@ export default defineComponent({
     },
     removeMessage(): string {
       if (!this.pendingRemove) return "";
-      const { instance, value } = this.pendingRemove;
-      return `Remove '${value}' from ${instance.name}? This cannot be undone.`;
+      const { instance, tab, value } = this.pendingRemove;
+      const list = LIST_TABS.find((t) => t.key === tab)?.label;
+      return `Remove '${value}' from ${list} on ${instance.name}? This cannot be undone.`;
     },
     domainPlaceholder(): string {
       return this.activeTab.includes("regex")
@@ -438,12 +439,26 @@ export default defineComponent({
           const pending = this.pendingRemove;
           if (!pending) return;
           this.pendingRemove = null;
+          const asked = pending.instance;
+          const instance = this.instanceStore.instances.find(
+            (i) => i.id === asked.id,
+          );
+          if (
+            !instance ||
+            instance.url !== asked.url ||
+            instance.apiToken !== asked.apiToken
+          ) {
+            useNotificationStore().error(
+              `Nothing removed: ${asked.name} was changed or removed`,
+            );
+            return;
+          }
           if (pending.tab === "adlists")
-            void this.removeAdlist(pending.value, pending.instance);
+            void this.removeAdlist(pending.value, instance);
           else
             void this.removeDomain(
               pending.value,
-              pending.instance,
+              instance,
               pending.tab as DomainListType,
             );
         },

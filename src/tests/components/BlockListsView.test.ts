@@ -7,6 +7,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import BlockListsView from "@/views/BlockListsView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
+import { useNotificationStore } from "@/stores/notificationStore";
 
 // vi.mock is hoisted — all mock data MUST be inlined here, not referencing outer consts
 vi.mock("@/services/piholeApi", () => ({
@@ -333,6 +334,38 @@ describe("BlockListsView removal confirmation", () => {
       expect.objectContaining({ id: a.id }),
       "black",
       "evil.com",
+    );
+  });
+});
+
+describe("BlockListsView confirm safety", () => {
+  async function askOnBlacklist() {
+    const ctx = await mountWithTwo();
+    ctx.w.vm.switchTab("black");
+    await flushPromises();
+    ctx.w.vm.askRemove("black", "evil.com");
+    return ctx;
+  }
+
+  it("names entry, list and instance", async () => {
+    const { w } = await askOnBlacklist();
+    expect(w.vm.removeMessage).toBe(
+      "Remove 'evil.com' from Blacklist on A? This cannot be undone.",
+    );
+  });
+
+  it.each([
+    ["removed", null],
+    ["given a new url", { url: "http://other" }],
+    ["given a new password", { apiToken: "new" }],
+  ])("removes nothing when the instance was %s", async (_name, change) => {
+    const { w, store, a } = await askOnBlacklist();
+    if (change) store.updateInstance(a.id, change);
+    else store.removeInstance(a.id);
+    await confirmRemove(w.vm.removeButtons);
+    expect(PiholeApiService.removeFromList).not.toHaveBeenCalled();
+    expect(useNotificationStore().toasts.map((t) => t.message)).toContain(
+      "Nothing removed: A was changed or removed",
     );
   });
 });

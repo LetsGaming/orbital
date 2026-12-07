@@ -140,7 +140,7 @@
             class="btn btn-ghost btn-sm"
             :disabled="page === 1"
             aria-label="Previous page"
-            @click="page--"
+            @click="goToPage(page - 1)"
           >
             ←
           </button>
@@ -151,7 +151,7 @@
             class="btn btn-ghost btn-sm"
             :disabled="page === totalPages"
             aria-label="Next page"
-            @click="page++"
+            @click="goToPage(page + 1)"
           >
             →
           </button>
@@ -348,6 +348,11 @@ export default defineComponent({
       this.totalPages = pages;
       this.page = newPage;
       this.pagedEntries = result.slice(start, start + PAGE_SIZE);
+    },
+
+    goToPage(page: number): void {
+      this.page = page;
+      this.rebuildView();
     },
 
     // ── Data fetch ───────────────────────────────────────────────────────────

@@ -315,6 +315,17 @@ describe("QueryLogView paging and stale fetches", () => {
     return { w, store };
   }
 
+  it("shows other rows when the page buttons are clicked while paused", async () => {
+    const { w } = await mountOnPageTwo();
+    w.vm.toggleLive();
+    await w.find('button[aria-label="Previous page"]').trigger("click");
+    expect(w.vm.page).toBe(1);
+    expect(w.findAll(".log-row")).toHaveLength(50);
+    await w.find('button[aria-label="Next page"]').trigger("click");
+    await w.find('button[aria-label="Next page"]').trigger("click");
+    expect(w.findAll(".log-row")).toHaveLength(20);
+  });
+
   it("keeps the page across a poll", async () => {
     const { w } = await mountOnPageTwo();
     await w.vm.fetchLog();

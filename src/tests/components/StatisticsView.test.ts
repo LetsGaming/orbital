@@ -12,7 +12,7 @@
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import StatisticsView from "@/views/StatisticsView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
@@ -557,5 +557,57 @@ describe("StatisticsView — formatting helpers", () => {
   it("fmtPct() returns em-dash for null", () => {
     const w = createWrapper();
     expect(w.vm.fmtPct(null)).toBe("—");
+  });
+});
+
+describe("StatisticsView late responses", () => {
+  it.each([
+    ["single instance", (id: string) => id],
+    ["all instances", () => "__all__"],
+  ])("ignores a late %s load", async (_name, first) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useInstanceStore();
+    store.addInstance({ name: "A", url: "http://pi.a", apiToken: "t" });
+    store.addInstance({ name: "B", url: "http://pi.b", apiToken: "t" });
+    const [idA, idB] = store.instances.map((i) => i.id);
+    const w = mount(StatisticsView, {
+      global: { plugins: [pinia], stubs: STUBS },
+    });
+    w.vm.selectedInstanceId = idB;
+    await flushPromises();
+
+    const late: (() => void)[] = [];
+    const slow = <T>(value: T) =>
+      new Promise<T>((r) => late.push(() => r(value)));
+    const old = { domains: { "1": 1 }, ads: { "1": 1 } };
+    const oldTop = { topDomains: { "old.com": 1 }, topBlocked: {} };
+    const calls = first(idA) === "__all__" ? 2 : 1;
+    for (let i = 0; i < calls; i++) {
+      vi.mocked(PiholeApiService.getOverTimeData).mockReturnValueOnce(
+        slow(old),
+      );
+      vi.mocked(PiholeApiService.getTopDomains).mockReturnValueOnce(
+        slow(oldTop),
+      );
+    }
+    w.vm.selectedInstanceId = first(idA);
+    await flushPromises();
+
+    vi.mocked(PiholeApiService.getOverTimeData).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    vi.mocked(PiholeApiService.getTopDomains).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    w.vm.selectedInstanceId = idB;
+    await flushPromises();
+    late.forEach((resolve) => resolve());
+    await flushPromises();
+
+    expect(w.vm.topDomains).not.toHaveProperty(["old.com"]);
+    expect(w.vm.overTimeData).not.toEqual(old);
+    expect(w.vm.isLoadingCharts).toBe(true);
+    expect(w.vm.isLoadingTop).toBe(true);
   });
 });

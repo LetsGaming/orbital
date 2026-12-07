@@ -164,6 +164,7 @@ export default defineComponent({
       topClients: {} as TopClientsMap,
       isLoadingCharts: false,
       isLoadingTop: false,
+      loadSeq: 0,
       fmt,
       fmtPct,
     };
@@ -266,35 +267,41 @@ export default defineComponent({
 
   methods: {
     async loadData(): Promise<void> {
+      const seq = ++this.loadSeq;
+      this.isLoadingCharts = false;
+      this.isLoadingTop = false;
       if (this.isAllMode) {
-        await this.loadAllInstancesData();
+        await this.loadAllInstancesData(seq);
       } else {
-        await this.loadSingleInstanceData();
+        await this.loadSingleInstanceData(seq);
       }
     },
 
     // ── Single instance ──────────────────────────────────────────────────────
 
-    async loadSingleInstanceData(): Promise<void> {
-      await Promise.allSettled([this.loadOverTime(), this.loadTopData()]);
+    async loadSingleInstanceData(seq: number): Promise<void> {
+      await Promise.allSettled([this.loadOverTime(seq), this.loadTopData(seq)]);
     },
 
-    async loadOverTime(): Promise<void> {
+    async loadOverTime(seq: number): Promise<void> {
       if (!this.currentInstance) return;
       this.isLoadingCharts = true;
       try {
-        this.overTimeData = await PiholeApiService.getOverTimeData(
+        const data = await PiholeApiService.getOverTimeData(
           this.currentInstance,
         );
+        if (seq !== this.loadSeq) return;
+        this.overTimeData = data;
       } catch (err) {
+        if (seq !== this.loadSeq) return;
         console.error("[StatisticsView] loadOverTime failed:", err);
         this.overTimeData = null;
       } finally {
-        this.isLoadingCharts = false;
+        if (seq === this.loadSeq) this.isLoadingCharts = false;
       }
     },
 
-    async loadTopData(): Promise<void> {
+    async loadTopData(seq: number): Promise<void> {
       if (!this.currentInstance) return;
       this.isLoadingTop = true;
       try {
@@ -302,6 +309,7 @@ export default defineComponent({
           PiholeApiService.getTopDomains(this.currentInstance, 10),
           PiholeApiService.getTopClients(this.currentInstance, 10),
         ]);
+        if (seq !== this.loadSeq) return;
 
         this.topDomains =
           topResult.status === "fulfilled" ? topResult.value.topDomains : {};
@@ -321,32 +329,34 @@ export default defineComponent({
             clientsResult.reason,
           );
       } finally {
-        this.isLoadingTop = false;
+        if (seq === this.loadSeq) this.isLoadingTop = false;
       }
     },
 
     // ── All instances ────────────────────────────────────────────────────────
 
-    async loadAllInstancesData(): Promise<void> {
+    async loadAllInstancesData(seq: number): Promise<void> {
       const instances = this.instanceStore.instances.filter(
         (i) => i.status !== "offline",
       );
       if (!instances.length) return;
 
       await Promise.allSettled([
-        this.loadAllOverTime(instances),
-        this.loadAllTopData(instances),
+        this.loadAllOverTime(instances, seq),
+        this.loadAllTopData(instances, seq),
       ]);
     },
 
     async loadAllOverTime(
       instances: ReturnType<typeof useInstanceStore>["instances"],
+      seq: number,
     ): Promise<void> {
       this.isLoadingCharts = true;
       try {
         const results = await Promise.allSettled(
           instances.map((inst) => PiholeApiService.getOverTimeData(inst)),
         );
+        if (seq !== this.loadSeq) return;
         const datasets = results
           .filter(
             (r): r is PromiseFulfilledResult<OverTimeData> =>
@@ -361,12 +371,13 @@ export default defineComponent({
         console.error("[StatisticsView] loadAllOverTime failed:", err);
         this.overTimeData = null;
       } finally {
-        this.isLoadingCharts = false;
+        if (seq === this.loadSeq) this.isLoadingCharts = false;
       }
     },
 
     async loadAllTopData(
       instances: ReturnType<typeof useInstanceStore>["instances"],
+      seq: number,
     ): Promise<void> {
       this.isLoadingTop = true;
       try {
@@ -378,6 +389,7 @@ export default defineComponent({
             instances.map((inst) => PiholeApiService.getTopClients(inst, 10)),
           ),
         ]);
+        if (seq !== this.loadSeq) return;
 
         const topMaps = topResults
           .filter(
@@ -403,7 +415,7 @@ export default defineComponent({
 
         this.topClients = mergeTopMaps(clientMaps);
       } finally {
-        this.isLoadingTop = false;
+        if (seq === this.loadSeq) this.isLoadingTop = false;
       }
     },
   },
