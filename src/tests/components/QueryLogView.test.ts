@@ -12,11 +12,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import QueryLogView from "@/views/QueryLogView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { markRaw } from "vue";
+import PiholeApiService from "@/services/piholeApi";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -55,6 +56,7 @@ vi.mock("@/services/piholeApi", () => ({
       },
     ]),
     addToList: vi.fn().mockResolvedValue({ success: true }),
+    endSession: vi.fn(),
     errorMessage: (e: unknown) => (e as Error)?.message ?? "Error",
   },
 }));
@@ -287,5 +289,96 @@ describe("QueryLogView", () => {
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
       "test.domain.com",
     );
+  });
+});
+
+describe("QueryLogView paging and stale fetches", () => {
+  const rows = (prefix: string, n: number) =>
+    Array.from({ length: n }, (_, i) => makeEntry(i)).map((e, i) => ({
+      ...e,
+      domain: `${prefix}${i}.com`,
+    }));
+
+  async function mountOnPageTwo() {
+    vi.mocked(PiholeApiService.getQueryLog).mockResolvedValue(rows("d", 60));
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useInstanceStore();
+    store.addInstance({ name: "A", url: "http://pi.a", apiToken: "tok" });
+    store.addInstance({ name: "B", url: "http://pi.b", apiToken: "tok" });
+    const w = mount(QueryLogView, {
+      global: { plugins: [pinia], stubs: STUBS },
+    });
+    await flushPromises();
+    w.vm.page = 2;
+    w.vm.rebuildView();
+    return { w, store };
+  }
+
+  it("keeps the page across a poll", async () => {
+    const { w } = await mountOnPageTwo();
+    await w.vm.fetchLog();
+    expect(w.vm.page).toBe(2);
+  });
+
+  it.each([
+    ["status filter", { statusFilter: "allowed" }],
+    ["search", { searchQuery: "d" }],
+  ])("resets the page on a %s change", async (_name, change) => {
+    const { w } = await mountOnPageTwo();
+    Object.assign(w.vm, change);
+    await w.vm.$nextTick();
+    expect(w.vm.page).toBe(1);
+  });
+
+  it("resets the page on instance and fetch count changes", async () => {
+    const { w, store } = await mountOnPageTwo();
+    w.vm.changeInstance(store.instances[1].id);
+    await flushPromises();
+    expect(w.vm.page).toBe(1);
+    w.vm.page = 2;
+    w.vm.changeFetchCount(200);
+    await flushPromises();
+    expect(w.vm.page).toBe(1);
+  });
+
+  it("does not let a stale fetch overwrite a newer selection", async () => {
+    const { w, store } = await mountOnPageTwo();
+    let late!: (v: ReturnType<typeof rows>) => void;
+    vi.mocked(PiholeApiService.getQueryLog)
+      .mockReturnValueOnce(new Promise((r) => (late = r)))
+      .mockResolvedValueOnce(rows("new", 1));
+    w.vm.changeInstance(store.instances[0].id);
+    w.vm.changeInstance(store.instances[1].id);
+    await flushPromises();
+    late(rows("old", 2));
+    await flushPromises();
+    expect(w.vm.totalFiltered).toBe(1);
+    expect(w.vm.isLoading).toBe(false);
+  });
+
+  it("does not start a second poll while one is pending", async () => {
+    const { w, store } = await mountOnPageTwo();
+    w.vm.changeInstance(store.instances[0].id);
+    await flushPromises();
+    vi.mocked(PiholeApiService.getQueryLog).mockClear();
+    let done!: (v: ReturnType<typeof rows>) => void;
+    vi.mocked(PiholeApiService.getQueryLog).mockReturnValueOnce(
+      new Promise((r) => (done = r)),
+    );
+    void w.vm.fetchLog();
+    void w.vm.fetchLog();
+    done(rows("slow", 3));
+    await flushPromises();
+    expect(PiholeApiService.getQueryLog).toHaveBeenCalledTimes(1);
+    expect(w.vm.totalFiltered).toBe(3);
+  });
+
+  it("falls back to all instances when the selected one is removed", async () => {
+    const { w, store } = await mountOnPageTwo();
+    w.vm.changeInstance(store.instances[0].id);
+    store.removeInstance(store.instances[0].id);
+    await flushPromises();
+    expect(w.vm.selectedInstanceId).toBe("all");
   });
 });

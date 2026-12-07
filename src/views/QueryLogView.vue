@@ -139,6 +139,7 @@
           <button
             class="btn btn-ghost btn-sm"
             :disabled="page === 1"
+            aria-label="Previous page"
             @click="page--"
           >
             ←
@@ -149,6 +150,7 @@
           <button
             class="btn btn-ghost btn-sm"
             :disabled="page === totalPages"
+            aria-label="Next page"
             @click="page++"
           >
             →
@@ -247,6 +249,8 @@ export default defineComponent({
 
       COLUMN_LABELS,
       listOutline,
+      fetchSeq: 0 as number,
+      pendingSeq: null as number | null,
       liveHandle: null as ReturnType<typeof setInterval> | null,
     };
   },
@@ -258,10 +262,19 @@ export default defineComponent({
   watch: {
     // Any filter or sort change → rebuild the view immediately
     statusFilter() {
-      this.rebuildView();
+      this.rebuildView(true);
     },
     searchQuery() {
-      this.rebuildView();
+      this.rebuildView(true);
+    },
+    "instanceStore.instances"() {
+      if (
+        this.selectedInstanceId !== "all" &&
+        !this.instanceStore.instances.some(
+          (i) => i.id === this.selectedInstanceId,
+        )
+      )
+        this.changeInstance("all");
     },
     sortKey() {
       this.rebuildView();
@@ -339,12 +352,21 @@ export default defineComponent({
 
     // ── Data fetch ───────────────────────────────────────────────────────────
 
+    discardPendingFetch(): void {
+      this.fetchSeq++;
+      this.pendingSeq = null;
+      this.isLoading = false;
+    },
+
     clearEntries(): void {
+      this.discardPendingFetch();
       this.rawEntries = markRaw([]);
       this.rebuildView(true);
     },
 
     async fetchLog(): Promise<void> {
+      // A poll must not supersede a slow fetch, or its result never shows.
+      if (this.pendingSeq === this.fetchSeq) return;
       const targets =
         this.selectedInstanceId === "all"
           ? this.instanceStore.instances.filter(
@@ -355,6 +377,8 @@ export default defineComponent({
             );
       if (!targets.length) return;
 
+      const seq = this.fetchSeq;
+      this.pendingSeq = seq;
       this.isLoading = true;
       try {
         const results = await Promise.allSettled(
@@ -373,6 +397,8 @@ export default defineComponent({
           ),
         );
 
+        if (seq !== this.fetchSeq) return;
+
         const combined: EnrichedQueryEntry[] = [];
         const notifications = useNotificationStore();
         results.forEach((r) => {
@@ -390,13 +416,16 @@ export default defineComponent({
         }
 
         this.rawEntries = markRaw(combined);
-        this.rebuildView(true);
+        this.rebuildView();
       } catch (err) {
         useNotificationStore().error(
           `Failed to fetch log: ${(err as Error).message}`,
         );
       } finally {
-        this.isLoading = false;
+        if (seq === this.fetchSeq) {
+          this.pendingSeq = null;
+          this.isLoading = false;
+        }
       }
     },
 
@@ -404,13 +433,14 @@ export default defineComponent({
 
     changeInstance(id: string): void {
       this.selectedInstanceId = id;
-      this.rawEntries = markRaw([]);
-      this.rebuildView(true);
+      this.clearEntries();
       void this.fetchLog();
     },
 
     changeFetchCount(n: number): void {
       this.fetchCount = n;
+      this.discardPendingFetch();
+      this.page = 1;
       void this.fetchLog();
     },
 

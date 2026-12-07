@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { mount } from "@vue/test-utils";
+import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import BlockListsView from "@/views/BlockListsView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
@@ -50,6 +50,7 @@ vi.mock("@/services/piholeApi", () => ({
     addToList: vi.fn().mockResolvedValue({ success: true }),
     removeFromList: vi.fn().mockResolvedValue({ success: true }),
     updateGravity: vi.fn().mockResolvedValue({}),
+    endSession: vi.fn(),
     errorMessage: (e: unknown) => (e as Error)?.message ?? "Error",
   },
 }));
@@ -89,6 +90,30 @@ const STUBS = {
     props: ["title", "entries", "searchQuery", "loading"],
     emits: ["update:searchQuery", "refresh", "remove", "copy"],
   },
+};
+
+vi.stubGlobal(
+  "fetch",
+  vi.fn(() => Promise.resolve({ ok: true, text: () => Promise.resolve("") })),
+);
+
+async function mountWithTwo() {
+  const pinia = createPinia();
+  setActivePinia(pinia);
+  const store = useInstanceStore();
+  store.addInstance({ name: "A", url: "http://pi.a", apiToken: "tok" });
+  store.addInstance({ name: "B", url: "http://pi.b", apiToken: "tok" });
+  const w = mount(BlockListsView, {
+    global: { plugins: [pinia], stubs: STUBS },
+  });
+  await flushPromises();
+  return { w, store, a: store.instances[0], b: store.instances[1] };
+}
+
+type Button = { role: string; handler?: () => void };
+const confirmRemove = async (buttons: Button[]) => {
+  buttons.find((btn) => btn.role === "destructive")?.handler?.();
+  await flushPromises();
 };
 
 function createWrapper() {
@@ -235,5 +260,79 @@ describe("BlockListsView", () => {
     w.vm.selectedInstanceId = store.instances[0].id;
     await w.vm.triggerGravityUpdate();
     expect(PiholeApiService.updateGravity).toHaveBeenCalled();
+  });
+});
+
+describe("BlockListsView instance switching", () => {
+  it("loads the domain tab for the new instance and drops old rows", async () => {
+    const { w, b } = await mountWithTwo();
+    w.vm.switchTab("black");
+    await flushPromises();
+    expect(w.vm.domainList).toHaveLength(1);
+    vi.mocked(PiholeApiService.getList).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+    w.vm.selectInstance(b.id);
+    expect(PiholeApiService.getList).toHaveBeenLastCalledWith(
+      expect.objectContaining({ id: b.id }),
+      "black",
+    );
+    expect(w.vm.domainList).toHaveLength(0);
+    expect(w.vm.counts).toEqual({});
+  });
+
+  it("ignores a late response for the previous instance", async () => {
+    const { w, b } = await mountWithTwo();
+    let late!: (v: never[]) => void;
+    vi.mocked(PiholeApiService.getList)
+      .mockReturnValueOnce(new Promise((r) => (late = r)))
+      .mockResolvedValueOnce([]);
+    w.vm.switchTab("black");
+    w.vm.selectInstance(b.id);
+    await flushPromises();
+    late([{ id: 9, domain: "old.com" }] as never[]);
+    await flushPromises();
+    expect(w.vm.domainList).toHaveLength(0);
+    expect(w.vm.counts.black).toBe(0);
+    expect(w.vm.isLoading).toBe(false);
+  });
+
+  it("moves off an instance that was removed", async () => {
+    const { w, store, a, b } = await mountWithTwo();
+    store.removeInstance(a.id);
+    await flushPromises();
+    expect(w.vm.selectedInstanceId).toBe(b.id);
+  });
+});
+
+describe("BlockListsView removal confirmation", () => {
+  it("asks before removing an adlist", async () => {
+    const { w, a } = await mountWithTwo();
+    await w.find('button[aria-label^="Remove https"]').trigger("click");
+    expect(PiholeApiService.removeAdlist).not.toHaveBeenCalled();
+    expect(w.vm.pendingRemove).not.toBeNull();
+    await confirmRemove(w.vm.removeButtons);
+    expect(PiholeApiService.removeAdlist).toHaveBeenCalledWith(
+      expect.objectContaining({ id: a.id }),
+      "https://hosts.file/list.txt",
+    );
+  });
+
+  it("asks before removing a domain and keeps the asked target", async () => {
+    const { w, a, b } = await mountWithTwo();
+    w.vm.switchTab("black");
+    await flushPromises();
+    w.findComponent<typeof BlockListsView>(".domain-table").vm.$emit(
+      "remove",
+      "evil.com",
+    );
+    expect(PiholeApiService.removeFromList).not.toHaveBeenCalled();
+    w.vm.selectInstance(b.id);
+    await confirmRemove(w.vm.removeButtons);
+    expect(PiholeApiService.removeFromList).toHaveBeenCalledWith(
+      expect.objectContaining({ id: a.id }),
+      "black",
+      "evil.com",
+    );
   });
 });

@@ -5,7 +5,10 @@
  * Used by DashboardView and InstanceCard so the logic lives in one place.
  */
 
-import { useInstanceStore } from "@/stores/instanceStore";
+import {
+  useInstanceStore,
+  type BulkBlockingResult,
+} from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
 
 export function useBlockingControl() {
@@ -26,23 +29,40 @@ export function useBlockingControl() {
     }
   }
 
-  async function enableAll(): Promise<void> {
-    try {
-      await instanceStore.enableAllBlocking();
-      notifications.success("Blocking enabled on all instances");
-    } catch (err) {
-      notifications.error(`Error: ${(err as Error).message}`);
+  function reportBulk(
+    action: string,
+    { ok, failed, skipped }: BulkBlockingResult,
+    allDone: (message: string) => void,
+  ): void {
+    if (!failed.length && !skipped.length) {
+      allDone(`${action} on all instances`);
+      return;
     }
+    const total = ok.length + failed.length + skipped.length;
+    const parts = [`${action} on ${ok.length} of ${total} instances`];
+    if (failed.length) {
+      const names = failed.map((f) => `${f.name} (${f.message})`).join(", ");
+      parts.push(`Failed: ${names}`);
+    }
+    if (skipped.length) parts.push(`Skipped (offline): ${skipped.join(", ")}`);
+    notifications.warning(parts.join(". "));
+  }
+
+  async function enableAll(): Promise<void> {
+    reportBulk(
+      "Blocking enabled",
+      await instanceStore.enableAllBlocking(),
+      notifications.success,
+    );
   }
 
   async function disableAll(seconds: number): Promise<void> {
-    try {
-      await instanceStore.disableAllBlocking(seconds);
-      const label = seconds > 0 ? `for ${seconds}s` : "indefinitely";
-      notifications.warning(`Blocking disabled ${label} on all instances`);
-    } catch (err) {
-      notifications.error(`Error: ${(err as Error).message}`);
-    }
+    const label = seconds > 0 ? `for ${seconds}s` : "indefinitely";
+    reportBulk(
+      `Blocking disabled ${label}`,
+      await instanceStore.disableAllBlocking(seconds),
+      notifications.warning,
+    );
   }
 
   return { toggleBlocking, enableAll, disableAll };

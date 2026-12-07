@@ -194,9 +194,8 @@ export default defineComponent({
     /**
      * Summary shown in the stat cards.
      * - Single instance: data straight from the store.
-     * - All instances: summed totals; unique_clients and domains_being_blocked
-     *   are derived from the union of top-N keys (see topClients / topBlocked
-     *   which are already merged across instances).
+     * - All instances: summed totals. A client or list domain known to several
+     *   instances counts once per instance.
      */
     displaySummary(): PiholeSummary | null {
       if (!this.isAllMode) {
@@ -211,6 +210,7 @@ export default defineComponent({
       let totalQueries = 0;
       let totalBlocked = 0;
       let totalCached = 0;
+      let totalClients = 0;
       let hasData = false;
 
       instances.forEach((inst) => {
@@ -220,6 +220,7 @@ export default defineComponent({
         totalQueries += Number(s.dns_queries_today) || 0;
         totalBlocked += Number(s.ads_blocked_today) || 0;
         totalCached += Number(s.queries_cached) || 0;
+        totalClients += Number(s.unique_clients) || 0;
       });
 
       if (!hasData) return null;
@@ -227,15 +228,6 @@ export default defineComponent({
       const blockPct =
         totalQueries > 0 ? (totalBlocked / totalQueries) * 100 : 0;
 
-      // Unique clients: count of distinct keys in the merged top-clients map.
-      // After mergeTopMaps() the union of IPs/names across all instances is
-      // already deduplicated, so key count = unique clients seen network-wide.
-      // Falls back to 0 while top data is still loading.
-      const uniqueClients = Object.keys(this.topClients).length;
-
-      // Domains in blocklist: summed across instances — deduplication is not
-      // possible because the API only returns a count, not the actual list.
-      // The label in StatsOverviewCards makes this transparent to the user.
       let domainsBeingBlocked = 0;
       instances.forEach((inst) => {
         domainsBeingBlocked +=
@@ -250,7 +242,7 @@ export default defineComponent({
         ads_blocked_today: totalBlocked,
         ads_percentage_today: parseFloat(blockPct.toFixed(1)),
         domains_being_blocked: domainsBeingBlocked,
-        unique_clients: uniqueClients,
+        unique_clients: totalClients,
         queries_cached: totalCached,
       };
     },

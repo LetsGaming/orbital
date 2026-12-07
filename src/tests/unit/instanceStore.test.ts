@@ -601,3 +601,41 @@ describe("instanceStore legacy v5 instances", () => {
     expect(s.instances[0].legacyV5).toBe(true);
   });
 });
+
+describe("instanceStore blocking results", () => {
+  it("restores the previous status when a toggle fails", async () => {
+    const store = useInstanceStore();
+    store.addInstance(cfg());
+    await flushPromises();
+    const id = store.instances[0].id;
+    vi.mocked(PiholeApiService.enableBlocking).mockRejectedValueOnce(
+      new Error("nope"),
+    );
+    await expect(store.enableBlocking(id)).rejects.toThrow("nope");
+    expect(store.summaryData[id].status).toBe("enabled");
+
+    store.summaryData[id].status = "disabled";
+    vi.mocked(PiholeApiService.disableBlocking).mockRejectedValueOnce(
+      new Error("nope"),
+    );
+    await expect(store.disableBlocking(id)).rejects.toThrow("nope");
+    expect(store.summaryData[id].status).toBe("disabled");
+  });
+
+  it("reports ok, failed and skipped instances", async () => {
+    const store = useInstanceStore();
+    store.addInstance(cfg({ name: "A" }));
+    store.addInstance(cfg({ name: "B" }));
+    store.addInstance(cfg({ name: "C" }));
+    await flushPromises();
+    store.instances[2].status = "offline";
+    vi.mocked(PiholeApiService.disableBlocking)
+      .mockResolvedValueOnce({ status: "disabled" })
+      .mockRejectedValueOnce(new Error("boom"));
+    await expect(store.disableAllBlocking(60)).resolves.toEqual({
+      ok: ["A"],
+      failed: [{ name: "B", message: "boom" }],
+      skipped: ["C"],
+    });
+  });
+});

@@ -13,6 +13,7 @@
         <button
           class="btn btn-ghost btn-sm btn-icon"
           title="Refresh"
+          :aria-label="`Refresh ${instance.name}`"
           @click="$emit('refresh')"
         >
           <ion-icon :icon="refreshOutline" />

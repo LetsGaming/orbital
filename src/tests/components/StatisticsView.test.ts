@@ -16,6 +16,7 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import StatisticsView from "@/views/StatisticsView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
+import StatsOverviewCards from "@/components/statistics/StatsOverviewCards.vue";
 
 vi.mock("chart.js", () => ({
   Chart: Object.assign(
@@ -480,55 +481,46 @@ describe("StatisticsView — merged top data (unique deduplication)", () => {
     expect(keys.length).toBe(uniqueKeys.length);
   });
 
-  it("unique clients count equals keys in topClients", async () => {
+  it("sums unique clients across instances beyond the top 10", async () => {
+    holdRefresh(2);
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useInstanceStore();
-    store.addInstance({
-      name: "A",
-      url: "http://pi.a",
-      apiToken: "t",
-    });
-    store.addInstance({
-      name: "B",
-      url: "http://pi.b",
-      apiToken: "t",
-    });
-    const [idA, idB] = store.instances.map((i) => i.id);
-    store.summaryData = {
-      [idA]: {
-        status: "enabled",
-        dns_queries_today: 1000,
-        ads_blocked_today: 100,
-        ads_percentage_today: 10,
-        domains_being_blocked: 50000,
-        unique_clients: 3,
-        queries_cached: 0,
-      },
-      [idB]: {
-        status: "enabled",
-        dns_queries_today: 2000,
-        ads_blocked_today: 200,
-        ads_percentage_today: 10,
-        domains_being_blocked: 60000,
-        unique_clients: 4,
-        queries_cached: 0,
-      },
-    };
-
+    store.addInstance({ name: "A", url: "http://pi.a", apiToken: "t" });
+    store.addInstance({ name: "B", url: "http://pi.b", apiToken: "t" });
+    store.summaryData = Object.fromEntries(
+      store.instances.map((i) => [
+        i.id,
+        {
+          status: "enabled" as const,
+          dns_queries_today: 1,
+          ads_blocked_today: 0,
+          ads_percentage_today: 0,
+          domains_being_blocked: 1,
+          unique_clients: 40,
+        },
+      ]),
+    );
     const w = mount(StatisticsView, {
       global: { plugins: [pinia], stubs: STUBS },
     });
-    // Set merged topClients with unique entries
-    w.vm.topClients = {
-      "192.168.1.1": 500,
-      "192.168.1.2": 300,
-      "192.168.1.3": 200,
-    };
     await w.vm.$nextTick();
+    expect(w.vm.displaySummary?.unique_clients).toBe(80);
+  });
 
-    // unique_clients in displaySummary should reflect merged top clients count
-    expect(w.vm.displaySummary?.unique_clients).toBe(3);
+  it("labels aggregate unique clients as a combined total", () => {
+    const w = mount(StatsOverviewCards, {
+      props: { aggregateMode: true },
+      global: {
+        stubs: {
+          StatCard: {
+            template: "<div>{{ label }}|{{ sub }}</div>",
+            props: ["label", "value", "sub", "accent", "icon"],
+          },
+        },
+      },
+    });
+    expect(w.text()).toContain("Unique Clients|combined total");
   });
 });
 

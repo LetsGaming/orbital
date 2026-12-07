@@ -30,7 +30,7 @@
       <StatCard
         label="Unique Clients"
         :value="fmt(summary?.unique_clients)"
-        :sub="aggregateMode ? 'across all instances' : null"
+        :sub="aggregateMode ? 'combined total' : null"
         accent="green"
         :icon="desktopOutline"
       />
@@ -68,11 +68,7 @@ export default defineComponent({
       type: Object as PropType<PiholeSummary | null>,
       default: null,
     },
-    /**
-     * When true, labels and sub-labels reflect aggregated-across-instances
-     * semantics: clients are deduplicated from top-N data; domains_being_blocked
-     * is a combined total (deduplication not possible via the API).
-     */
+    /** Sums across instances: the API gives counts only, so no deduplication. */
     aggregateMode: {
       type: Boolean,
       default: false,

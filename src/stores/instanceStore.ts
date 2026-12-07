@@ -41,6 +41,35 @@ const STORAGE_KEY = "orbital_instances";
 const POLL_INTERVAL_MS = 30_000;
 const OFFLINE_THRESHOLD = 2;
 
+export interface BulkBlockingResult {
+  ok: string[];
+  failed: { name: string; message: string }[];
+  skipped: string[];
+}
+
+async function toggleEach(
+  instances: PiholeInstance[],
+  toggle: (id: string) => Promise<void>,
+): Promise<BulkBlockingResult> {
+  const result: BulkBlockingResult = { ok: [], failed: [], skipped: [] };
+  const targets = instances.filter((i) => {
+    if (i.status !== "offline") return true;
+    result.skipped.push(i.name);
+    return false;
+  });
+  const settled = await Promise.allSettled(targets.map((i) => toggle(i.id)));
+  settled.forEach((outcome, index) => {
+    const { name } = targets[index];
+    if (outcome.status === "fulfilled") result.ok.push(name);
+    else
+      result.failed.push({
+        name,
+        message: PiholeApiService.errorMessage(outcome.reason),
+      });
+  });
+  return result;
+}
+
 interface PersistedState {
   instances: PiholeInstance[];
   activeInstanceId: string | null;
@@ -368,14 +397,14 @@ export const useInstanceStore = defineStore("instance", {
         ...this._blockingInFlight,
         [id]: (this._blockingInFlight[id] ?? 0) + 1,
       };
+      const previous = this.summaryData[id]?.status;
       this._writeSummaryStatus(id, "enabled");
 
       try {
         const result = await PiholeApiService.enableBlocking(inst);
         this._writeSummaryStatus(id, result.status);
       } catch (err) {
-        // On error, revert optimistic write so UI isn't stuck
-        this._writeSummaryStatus(id, "disabled");
+        if (previous) this._writeSummaryStatus(id, previous);
         throw err;
       } finally {
         this._blockingInFlight = {
@@ -393,14 +422,14 @@ export const useInstanceStore = defineStore("instance", {
         ...this._blockingInFlight,
         [id]: (this._blockingInFlight[id] ?? 0) + 1,
       };
+      const previous = this.summaryData[id]?.status;
       this._writeSummaryStatus(id, "disabled");
 
       try {
         const result = await PiholeApiService.disableBlocking(inst, seconds);
         this._writeSummaryStatus(id, result.status);
       } catch (err) {
-        // Revert optimistic write
-        this._writeSummaryStatus(id, "enabled");
+        if (previous) this._writeSummaryStatus(id, previous);
         throw err;
       } finally {
         this._blockingInFlight = {
@@ -410,19 +439,13 @@ export const useInstanceStore = defineStore("instance", {
       }
     },
 
-    async enableAllBlocking(): Promise<void> {
-      await Promise.allSettled(
-        this.instances
-          .filter((i) => i.status === "online" || i.status === "unknown")
-          .map((i) => this.enableBlocking(i.id)),
-      );
+    async enableAllBlocking(): Promise<BulkBlockingResult> {
+      return toggleEach(this.instances, (id) => this.enableBlocking(id));
     },
 
-    async disableAllBlocking(seconds = 0): Promise<void> {
-      await Promise.allSettled(
-        this.instances
-          .filter((i) => i.status === "online" || i.status === "unknown")
-          .map((i) => this.disableBlocking(i.id, seconds)),
+    async disableAllBlocking(seconds = 0): Promise<BulkBlockingResult> {
+      return toggleEach(this.instances, (id) =>
+        this.disableBlocking(id, seconds),
       );
     },
 
