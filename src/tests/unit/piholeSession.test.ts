@@ -83,6 +83,13 @@ describe("shared login", () => {
     expect(logins).toBe(1);
   });
 
+  it("reports the Pi-hole error for an empty password", async () => {
+    await expect(ensureV6Session({ ...good, apiToken: "" })).rejects.toThrow(
+      "Unauthorized",
+    );
+    expect(post).toHaveBeenCalledWith("/api/auth", { password: "" });
+  });
+
   it("logs in again after a failed login", async () => {
     await expect(ensureV6Session(bad)).rejects.toThrow("Unauthorized");
     await expect(ensureV6Session(good)).resolves.toBe("sid-1");

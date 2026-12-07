@@ -576,11 +576,49 @@ describe("instanceStore corrupt storage", () => {
     },
   );
 
+  it("keeps incomplete records through load and save", () => {
+    localStorage.setItem(
+      "orbital_instances",
+      JSON.stringify({
+        instances: [
+          { ...good, legacyV5: false },
+          { id: "b", url: "http://b", apiVersion: "v6" },
+          { ...good, id: "c", apiVersion: "v5" },
+          { id: "d", url: "http://d" },
+        ],
+        activeInstanceId: "b",
+      }),
+    );
+    const store = useInstanceStore();
+    store._loadFromStorage();
+    store._saveToStorage();
+    const saved = JSON.parse(localStorage.getItem("orbital_instances") ?? "");
+    expect(saved.instances).toEqual([
+      { ...good, legacyV5: false },
+      {
+        id: "b",
+        name: "http://b",
+        url: "http://b",
+        apiToken: "",
+        legacyV5: false,
+      },
+      { ...good, id: "c", legacyV5: true },
+      {
+        id: "d",
+        name: "http://d",
+        url: "http://d",
+        apiToken: "",
+        legacyV5: true,
+      },
+    ]);
+    expect(saved.activeInstanceId).toBe("b");
+  });
+
   it("drops malformed entries and keeps the good ones", () => {
     localStorage.setItem(
       "orbital_instances",
       JSON.stringify({
-        instances: [null, {}, { ...good, id: "b", name: 5 }, good],
+        instances: [null, {}, { ...good, id: "b", url: 5 }, good],
         activeInstanceId: "b",
       }),
     );

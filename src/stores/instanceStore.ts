@@ -76,12 +76,13 @@ interface PersistedState {
   activeInstanceId: string | null;
 }
 
-function isStoredInstance(value: unknown): value is PiholeInstance {
+type StoredInstance = Pick<PiholeInstance, "id" | "url"> &
+  Partial<PiholeInstance> & { apiVersion?: string };
+
+function isStoredInstance(value: unknown): value is StoredInstance {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
-  return ["id", "name", "url", "apiToken"].every(
-    (key) => typeof record[key] === "string",
-  );
+  return typeof record.id === "string" && typeof record.url === "string";
 }
 
 interface InstanceStoreState {
@@ -179,15 +180,13 @@ export const useInstanceStore = defineStore("instance", {
         const records = Array.isArray(parsed?.instances)
           ? parsed.instances.filter(isStoredInstance)
           : [];
-        this.instances = records.map((stored) => {
-          const { apiVersion, ...instance } = stored as PiholeInstance & {
-            apiVersion?: string;
-          };
-          return {
-            ...instance,
-            legacyV5: isLegacyRecord({ ...instance, apiVersion }),
-          };
-        });
+        this.instances = records.map(({ apiVersion, ...instance }) => ({
+          ...(instance as PiholeInstance),
+          name: typeof instance.name === "string" ? instance.name : instance.url,
+          apiToken:
+            typeof instance.apiToken === "string" ? instance.apiToken : "",
+          legacyV5: isLegacyRecord({ ...instance, apiVersion }),
+        }));
         this.activeInstanceId = parsed.activeInstanceId ?? null;
 
         if (
