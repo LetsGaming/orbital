@@ -1,0 +1,13 @@
+services:
+  orbital:
+    image: ghcr.io/letsgaming/orbital:latest
+    ports:
+      - "${ORBITAL_PORT:-8090}:8080"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
