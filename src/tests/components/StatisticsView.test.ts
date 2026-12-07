@@ -611,3 +611,31 @@ describe("StatisticsView late responses", () => {
     expect(w.vm.isLoadingTop).toBe(true);
   });
 });
+
+describe("All Instances with every instance offline", () => {
+  it("clears the chart and the top lists", async () => {
+    setActivePinia(createPinia());
+    holdRefresh(1);
+    const store = useInstanceStore();
+    const inst = store.addInstance({
+      name: "A",
+      url: "http://a",
+      apiToken: "x",
+    });
+    const w = mount(StatisticsView, {
+      global: { stubs: { StatsChart: true } },
+    });
+    await flushPromises();
+    const vm = w.vm as unknown as Record<string, unknown>;
+    expect(vm.overTimeData).not.toBeNull();
+
+    store._setInstanceStatus(inst.id, "offline");
+    vm.selectedInstanceId = "__all__";
+    await flushPromises();
+
+    expect(vm.overTimeData).toBeNull();
+    expect(vm.topDomains).toEqual({});
+    expect(vm.topBlocked).toEqual({});
+    expect(vm.topClients).toEqual({});
+  });
+});

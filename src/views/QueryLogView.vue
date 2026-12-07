@@ -130,7 +130,11 @@
 
           <EmptyState
             v-if="!isLoading && !totalFiltered"
-            title="No entries match your filters"
+            :title="
+              selectedIsLegacy
+                ? LEGACY_V5_MESSAGE
+                : 'No entries match your filters'
+            "
             style="padding: 40px"
           />
         </div>
@@ -181,6 +185,7 @@ import type { MultiSort } from "@/composables/useMultiSort";
 import PiholeApiService from "@/services/piholeApi";
 import { useAppSettings } from "@/composables/useAppSettings";
 import type { EnrichedQueryEntry } from "@/types/api";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
 
 const PAGE_SIZE = 50;
 
@@ -250,6 +255,7 @@ export default defineComponent({
       totalPages: 1 as number,
 
       COLUMN_LABELS,
+      LEGACY_V5_MESSAGE,
       listOutline,
       fetchSeq: 0 as number,
       pendingSeq: null as number | null,
@@ -259,6 +265,12 @@ export default defineComponent({
 
   computed: {
     ...mapStores(useInstanceStore),
+
+    selectedIsLegacy(): boolean {
+      return this.instanceStore.instances.some(
+        (i) => i.id === this.selectedInstanceId && i.legacyV5,
+      );
+    },
   },
 
   watch: {
@@ -377,14 +389,13 @@ export default defineComponent({
     async fetchLog(): Promise<void> {
       // A poll must not supersede a slow fetch, or its result never shows.
       if (this.pendingSeq === this.fetchSeq) return;
-      const targets =
-        this.selectedInstanceId === "all"
-          ? this.instanceStore.instances.filter(
-              (i) => i.status === "online" || i.status === "unknown",
-            )
-          : this.instanceStore.instances.filter(
-              (i) => i.id === this.selectedInstanceId,
-            );
+      const targets = this.instanceStore.instances.filter(
+        (i) =>
+          !i.legacyV5 &&
+          (this.selectedInstanceId === "all"
+            ? i.status === "online" || i.status === "unknown"
+            : i.id === this.selectedInstanceId),
+      );
       if (!targets.length) return;
 
       const seq = this.fetchSeq;

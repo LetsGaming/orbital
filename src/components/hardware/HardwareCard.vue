@@ -21,8 +21,13 @@
       </div>
     </div>
 
+    <div v-if="instance.legacyV5" class="ioc-offline">
+      <ion-icon :icon="warningOutline" />
+      {{ LEGACY_V5_MESSAGE }}
+    </div>
+
     <!-- Loading -->
-    <div v-if="loading" class="hw-loading">
+    <div v-else-if="loading" class="hw-loading">
       <div
         v-for="i in 4"
         :key="i"
@@ -143,7 +148,7 @@ import { IonIcon } from "@ionic/vue";
 import { warningOutline, refreshOutline } from "ionicons/icons";
 import MetricGauge from "@/components/ui/MetricGauge.vue";
 import HardwareService from "@/services/hardwareService";
-import type { PiholeInstance } from "@/types/instance";
+import { LEGACY_V5_MESSAGE, type PiholeInstance } from "@/types/instance";
 import type { HardwareInfo } from "@/types/hardware";
 import { useFormatting } from "@/composables/useFormatting";
 
@@ -167,6 +172,7 @@ export default defineComponent({
       tempColor,
       fmtDateTime,
       hwService: HardwareService,
+      LEGACY_V5_MESSAGE,
       warningOutline,
       refreshOutline,
     };

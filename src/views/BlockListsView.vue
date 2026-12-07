@@ -635,7 +635,7 @@ export default defineComponent({
       try {
         await PiholeApiService.updateGravity(this.currentInstance);
         useNotificationStore().success(
-          "Gravity update triggered — running in background",
+          "Gravity update finished",
         );
       } catch (err) {
         useNotificationStore().error(`Failed: ${(err as Error).message}`);

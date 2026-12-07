@@ -339,7 +339,13 @@ export default defineComponent({
       const instances = this.instanceStore.instances.filter(
         (i) => i.status !== "offline",
       );
-      if (!instances.length) return;
+      if (!instances.length) {
+        this.overTimeData = null;
+        this.topDomains = {};
+        this.topBlocked = {};
+        this.topClients = {};
+        return;
+      }
 
       await Promise.allSettled([
         this.loadAllOverTime(instances, seq),

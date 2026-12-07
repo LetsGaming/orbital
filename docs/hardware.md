@@ -17,6 +17,8 @@ The Hardware page shows system data for each instance. It reads the Pi-hole API 
 
 Disk usage and IP address are not shown.
 
+A card for a Pi-hole v5 entry shows that v5 is not supported.
+
 A value that Pi-hole does not report is hidden. VMs and containers often have no temperature sensor.
 
 ## Colors

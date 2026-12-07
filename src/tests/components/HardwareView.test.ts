@@ -8,6 +8,7 @@ import { mount } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import HardwareView from "@/views/HardwareView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -208,5 +209,21 @@ describe("HardwareView", () => {
   it("loading reactive object starts empty", () => {
     const w = createWrapper();
     expect(Object.keys(w.vm.loading)).toHaveLength(0);
+  });
+});
+
+describe("a v5 instance", () => {
+  it("shows why there is no hardware data", async () => {
+    setActivePinia(createPinia());
+    useInstanceStore().addInstance({
+      name: "Old",
+      url: "http://old",
+      apiToken: "x",
+      legacyV5: true,
+    });
+    const w = mount(HardwareView);
+    await w.vm.$nextTick();
+    expect(w.text()).toContain(LEGACY_V5_MESSAGE);
+    w.unmount();
   });
 });

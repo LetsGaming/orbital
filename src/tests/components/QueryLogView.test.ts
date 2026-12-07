@@ -17,6 +17,8 @@ import { createPinia, setActivePinia } from "pinia";
 import QueryLogView from "@/views/QueryLogView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { markRaw } from "vue";
+import { useNotificationStore } from "@/stores/notificationStore";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
 import PiholeApiService from "@/services/piholeApi";
 import { useAppSettings } from "@/composables/useAppSettings";
 
@@ -432,6 +434,33 @@ describe("QueryLogView refresh interval setting", () => {
     settings.logRefreshInterval = 5000;
     await vi.advanceTimersByTimeAsync(30000);
     expect(calls()).toHaveLength(2);
+    w.unmount();
+  });
+});
+
+describe("a selected v5 instance", () => {
+  it("shows the message inline, without fetch or toast", async () => {
+    setActivePinia(createPinia());
+    const store = useInstanceStore();
+    const inst = store.addInstance({
+      name: "Old",
+      url: "http://old",
+      apiToken: "x",
+      legacyV5: true,
+    });
+    const w = mount(QueryLogView, { global: { stubs: STUBS } });
+    const vm = w.vm as unknown as {
+      changeInstance(id: string): void;
+      fetchLog(): Promise<void>;
+    };
+    vi.mocked(PiholeApiService.getQueryLog).mockClear();
+    vm.changeInstance(inst.id);
+    await vm.fetchLog();
+    await flushPromises();
+
+    expect(PiholeApiService.getQueryLog).not.toHaveBeenCalled();
+    expect(useNotificationStore().toasts).toEqual([]);
+    expect(w.html()).toContain(LEGACY_V5_MESSAGE);
     w.unmount();
   });
 });

@@ -267,6 +267,9 @@ describe("BlockListsView", () => {
     w.vm.selectedInstanceId = store.instances[0].id;
     await w.vm.triggerGravityUpdate();
     expect(PiholeApiService.updateGravity).toHaveBeenCalled();
+    expect(useNotificationStore().toasts.map((t) => t.message)).toContain(
+      "Gravity update finished",
+    );
   });
 });
 

@@ -11,7 +11,7 @@ The Query Log shows recent DNS queries.
 | Search | Domain name or client IP |
 | Fetch count | 50, 100 (default), 200 or 500 entries for each instance |
 
-**All Instances** leaves out instances that are offline.
+**All Instances** leaves out instances that are offline. A Pi-hole v5 entry is never read. If you select one, the page says that v5 is not supported.
 
 The status filter and the search apply to the fetched entries only. The table shows 50 entries on each page.
 
