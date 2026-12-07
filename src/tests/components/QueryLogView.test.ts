@@ -154,7 +154,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -172,7 +171,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -193,7 +191,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -213,7 +210,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();
@@ -233,7 +229,6 @@ describe("QueryLogView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.instances[0].status = "online";
     await w.vm.fetchLog();

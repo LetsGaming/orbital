@@ -35,11 +35,7 @@ vi.mock("@/services/hardwareService", () => ({
       memUsed: 536870912,
       memFree: 536870912,
       memPercent: 50,
-      diskTotal: 16000000000,
-      diskUsed: 8000000000,
-      diskPercent: 50,
       hostname: "raspberrypi",
-      ipAddress: "192.168.1.100",
       interface: "eth0",
       uptimeSeconds: 86400,
       uptimeFormatted: "1d",
@@ -100,13 +96,11 @@ describe("HardwareView", () => {
       name: "Pi Alpha",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "Pi Beta",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await w.vm.$nextTick();
     expect(w.findAll(".hw-card")).toHaveLength(2);
@@ -122,11 +116,7 @@ describe("HardwareView", () => {
       memUsed: null,
       memFree: null,
       memPercent: null,
-      diskTotal: null,
-      diskUsed: null,
-      diskPercent: null,
       hostname: null,
-      ipAddress: null,
       interface: null,
       uptimeSeconds: null,
       uptimeFormatted: null,
@@ -144,7 +134,6 @@ describe("HardwareView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const _w = mount(HardwareView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -166,11 +155,7 @@ describe("HardwareView", () => {
       memUsed: 536870912,
       memFree: 536870912,
       memPercent: 50,
-      diskTotal: 16000000000,
-      diskUsed: 8000000000,
-      diskPercent: 50,
       hostname: "raspberrypi",
-      ipAddress: "192.168.1.100",
       interface: "eth0",
       uptimeSeconds: 86400,
       uptimeFormatted: "1d",
@@ -188,7 +173,6 @@ describe("HardwareView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const w = mount(HardwareView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -205,13 +189,11 @@ describe("HardwareView", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     vi.mocked(HardwareService.getHardwareInfo).mockClear();
     await w.vm.refreshAll();

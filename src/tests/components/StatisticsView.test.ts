@@ -51,6 +51,17 @@ vi.mock("@/services/piholeApi", () => ({
   },
 }));
 
+import PiholeApiService from "@/services/piholeApi";
+
+/** Keeps the refresh started by addInstance from overwriting seeded data. */
+function holdRefresh(calls: number) {
+  for (let i = 0; i < calls; i++) {
+    vi.mocked(PiholeApiService.getSummary).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+  }
+}
+
 const STUBS = {
   "ion-page": { template: '<div class="ion-page"><slot /></div>' },
   "ion-header": { template: "<div><slot /></div>" },
@@ -109,7 +120,6 @@ describe("StatisticsView — unified layout", () => {
       name: "Pi A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -127,7 +137,6 @@ describe("StatisticsView — unified layout", () => {
       name: "Pi A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -145,7 +154,6 @@ describe("StatisticsView — unified layout", () => {
       name: "Pi A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -167,13 +175,11 @@ describe("StatisticsView — instance selection", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -191,7 +197,6 @@ describe("StatisticsView — instance selection", () => {
       name: "Solo",
       url: "http://pi.hole",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -209,7 +214,6 @@ describe("StatisticsView — instance selection", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -227,13 +231,11 @@ describe("StatisticsView — instance selection", () => {
       name: "Alpha",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "Beta",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -255,13 +257,11 @@ describe("StatisticsView — isAllMode", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -279,7 +279,6 @@ describe("StatisticsView — isAllMode", () => {
       name: "Solo",
       url: "http://pi.hole",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -300,13 +299,11 @@ describe("StatisticsView — chartLabel", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -324,7 +321,6 @@ describe("StatisticsView — chartLabel", () => {
       name: "Home Pi",
       url: "http://pi.hole",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -338,19 +334,18 @@ describe("StatisticsView — chartLabel", () => {
 // ── displaySummary — aggregate ────────────────────────────────────────────────
 describe("StatisticsView — displaySummary (aggregate)", () => {
   function makeStore(pinia: ReturnType<typeof createPinia>) {
+    holdRefresh(2);
     setActivePinia(pinia);
     const store = useInstanceStore();
     store.addInstance({
       name: "A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
     const [idA, idB] = store.instances.map((i) => i.id);
     store.summaryData = {
@@ -418,6 +413,7 @@ describe("StatisticsView — displaySummary (aggregate)", () => {
   });
 
   it("returns null when no instance has data", async () => {
+    holdRefresh(2);
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useInstanceStore();
@@ -425,13 +421,11 @@ describe("StatisticsView — displaySummary (aggregate)", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
 
     const w = mount(StatisticsView, {
@@ -445,6 +439,7 @@ describe("StatisticsView — displaySummary (aggregate)", () => {
 // ── displaySummary — single instance ─────────────────────────────────────────
 describe("StatisticsView — displaySummary (single instance)", () => {
   it("returns store data for the selected instance", async () => {
+    holdRefresh(1);
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useInstanceStore();
@@ -452,7 +447,6 @@ describe("StatisticsView — displaySummary (single instance)", () => {
       name: "Solo",
       url: "http://pi.hole",
       apiToken: "t",
-      apiVersion: "v5",
     });
     const id = store.instances[0].id;
     const data = {
@@ -494,13 +488,11 @@ describe("StatisticsView — merged top data (unique deduplication)", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "t",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "t",
-      apiVersion: "v5",
     });
     const [idA, idB] = store.instances.map((i) => i.id);
     store.summaryData = {

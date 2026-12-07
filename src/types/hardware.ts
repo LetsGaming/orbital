@@ -13,14 +13,8 @@ export interface HardwareInfo {
   memFree: number | null;
   memPercent: number | null;
 
-  // Disk (bytes)
-  diskTotal: number | null;
-  diskUsed: number | null;
-  diskPercent: number | null;
-
   // Network
   hostname: string | null;
-  ipAddress: string | null;
   interface: string | null;
 
   // Uptime

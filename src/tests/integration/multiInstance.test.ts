@@ -13,38 +13,45 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { setActivePinia, createPinia } from "pinia";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
+import { flushPromises } from "@vue/test-utils";
 
 vi.mock("axios");
 import axios from "axios";
 
-type MockClient = {
-  get: ReturnType<typeof vi.fn>;
-  interceptors: { request: { use: ReturnType<typeof vi.fn> } };
-};
-
-function makeClient(getImpl: (() => Promise<unknown>) | object): MockClient {
-  const get =
-    typeof getImpl === "function"
-      ? vi.fn(getImpl as () => Promise<unknown>)
-      : vi.fn().mockResolvedValue({ data: getImpl });
-  const client: MockClient = {
-    get,
-    interceptors: { request: { use: vi.fn((fn: unknown) => fn) } },
-  };
-  vi.mocked(axios.create).mockReturnValue(client as never);
-  return client;
-}
-
-function onlineSummary(overrides: Record<string, unknown> = {}) {
-  return {
-    status: "enabled",
-    dns_queries_today: 1000,
-    ads_blocked_today: 100,
-    ads_percentage_today: 10,
-    domains_being_blocked: 80000,
-    unique_clients: 5,
-    ...overrides,
-  };
+/** v6 HTTP boundary. `down` decides which instance URLs refuse connections. */
+function mockPihole(down: (url: string) => boolean = () => false) {
+  const post = vi.fn((url: string, ..._rest: unknown[]) =>
+    Promise.resolve({
+      data:
+        url === "/api/auth"
+          ? { session: { sid: "sid", valid: true } }
+          : { blocking: "enabled" },
+    }),
+  );
+  vi.mocked(axios.create).mockImplementation((config) => {
+    // In dev mode the base URL is /pihole-proxy/<base64url of the instance>.
+    const encoded = String(config?.baseURL).split("/").pop() ?? "";
+    const target = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
+    const get = (path: string) => {
+      if (down(target)) return Promise.reject(new Error("ECONNREFUSED"));
+      return Promise.resolve({
+        data:
+          path === "/api/dns/blocking"
+            ? { blocking: "enabled" }
+            : {
+                queries: { total: 1000, blocked: 100, percent_blocked: 10 },
+                clients: { active: 5, total: 5 },
+                gravity: { domains_being_blocked: 80000 },
+              },
+      });
+    };
+    return {
+      get,
+      post,
+      interceptors: { request: { use: vi.fn() } },
+    } as never;
+  });
+  return { post };
 }
 
 beforeEach(() => {
@@ -57,13 +64,12 @@ afterEach(() => {
 // ─── Add instance → refresh ───────────────────────────────────────────────────
 describe("Workflow: Add instance and refresh", () => {
   it("adds instance and fetches summary on refreshAll", async () => {
-    makeClient(onlineSummary());
+    mockPihole();
     const store = useInstanceStore();
     store.addInstance({
       name: "Home Pi-hole",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     expect(store.instances[0].status).toBe("online");
@@ -71,14 +77,14 @@ describe("Workflow: Add instance and refresh", () => {
   });
 
   it("marks instance offline when connection fails", async () => {
-    makeClient(() => Promise.reject(new Error("ECONNREFUSED")));
+    mockPihole(() => true);
     const store = useInstanceStore();
     store.addInstance({
       name: "Dead Pi",
       url: "http://dead.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
+    await flushPromises();
     await store.refreshAll();
     expect(store.instances[0].status).toBe("offline");
     expect(store.errors[store.instances[0].id]).toBeTruthy();
@@ -88,19 +94,17 @@ describe("Workflow: Add instance and refresh", () => {
 // ─── Multiple instances ───────────────────────────────────────────────────────
 describe("Workflow: Multiple instances aggregate", () => {
   it("aggregates queries across all online instances", async () => {
-    makeClient(onlineSummary());
+    mockPihole();
     const store = useInstanceStore();
     store.addInstance({
       name: "Pi A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "Pi B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     expect(store.onlineCount).toBe(2);
@@ -108,29 +112,19 @@ describe("Workflow: Multiple instances aggregate", () => {
   });
 
   it("refreshAll handles mixed online/offline gracefully", async () => {
-    let count = 0;
-    vi.mocked(axios.create).mockReturnValue({
-      get: vi.fn(() => {
-        count++;
-        return count % 2 === 0
-          ? Promise.reject(new Error("offline"))
-          : Promise.resolve({ data: onlineSummary() });
-      }),
-      interceptors: { request: { use: vi.fn((fn: unknown) => fn) } },
-    } as never);
+    mockPihole((url) => url === "http://offline.local");
     const store = useInstanceStore();
     store.addInstance({
       name: "Online",
       url: "http://online.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "Offline",
       url: "http://offline.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
+    await flushPromises();
     await store.refreshAll();
     expect(store.onlineCount).toBe(1);
     expect(store.offlineCount).toBe(1);
@@ -140,19 +134,17 @@ describe("Workflow: Multiple instances aggregate", () => {
 // ─── Blocking control ─────────────────────────────────────────────────────────
 describe("Workflow: Blocking control", () => {
   it("enable all → all instances become enabled", async () => {
-    makeClient(onlineSummary({ status: "enabled" }));
+    mockPihole();
     const store = useInstanceStore();
     store.addInstance({
       name: "A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     await store.enableAllBlocking();
@@ -160,28 +152,19 @@ describe("Workflow: Blocking control", () => {
   });
 
   it("disable with duration passes seconds to API", async () => {
-    const mockGet = vi
-      .fn()
-      .mockResolvedValue({ data: onlineSummary({ status: "disabled" }) });
-    vi.mocked(axios.create).mockReturnValue({
-      get: mockGet,
-      interceptors: { request: { use: vi.fn((fn: unknown) => fn) } },
-    } as never);
+    const { post } = mockPihole();
     const store = useInstanceStore();
     store.addInstance({
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     await store.disableBlocking(store.instances[0].id, 600);
-    const disableCall = mockGet.mock.calls.find(
-      ([, cfg]) =>
-        cfg?.params?.disable !== undefined,
-    );
-    expect(disableCall).toBeDefined();
-    expect(disableCall![1].params.disable).toBe(600);
+    expect(post).toHaveBeenCalledWith("/api/dns/blocking", {
+      blocking: false,
+      timer: 600,
+    });
   });
 });
 
@@ -193,13 +176,12 @@ describe("Workflow: Persistence", () => {
       name: "Persistent Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const savedId = store1.instances[0].id;
 
     setActivePinia(createPinia());
     const store2 = useInstanceStore();
-    store2.loadFromStorage();
+    store2._loadFromStorage();
     expect(store2.instances).toHaveLength(1);
     expect(store2.instances[0].id).toBe(savedId);
   });
@@ -210,20 +192,18 @@ describe("Workflow: Persistence", () => {
       name: "First",
       url: "http://a.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store1.addInstance({
       name: "Second",
       url: "http://b.local",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const secondId = store1.instances[1].id;
     store1.setActiveInstance(secondId);
 
     setActivePinia(createPinia());
     const store2 = useInstanceStore();
-    store2.loadFromStorage();
+    store2._loadFromStorage();
     expect(store2.activeInstanceId).toBe(secondId);
   });
 });
@@ -258,28 +238,21 @@ describe("Workflow: Notification feedback", () => {
 // ─── Gravity update ───────────────────────────────────────────────────────────
 describe("Workflow: Gravity update", () => {
   it("updateGravity endpoint is called correctly", async () => {
-    const mockGet = vi
-      .fn()
-      .mockResolvedValue({ data: { gravity_updated: true } });
-    vi.mocked(axios.create).mockReturnValue({
-      get: mockGet,
-      interceptors: { request: { use: vi.fn((fn: unknown) => fn) } },
-    } as never);
+    const { post } = mockPihole();
     const { default: PiholeApiService } = await import("@/services/piholeApi");
     await PiholeApiService.updateGravity({
       id: "x",
       name: "x",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
       status: "online",
       addedAt: "",
     });
-    const call = mockGet.mock.calls.find(
-      ([, cfg]) =>
-        "updateGravity" in (cfg?.params ?? {}),
+    expect(post).toHaveBeenCalledWith(
+      "/api/action/gravity",
+      null,
+      expect.objectContaining({ responseType: "text" }),
     );
-    expect(call).toBeDefined();
   });
 });
 
@@ -291,7 +264,6 @@ describe("Edge cases", () => {
       name: "Solo",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.removeInstance(store.instances[0].id);
     expect(store.activeInstanceId).toBeNull();
@@ -303,13 +275,12 @@ describe("Edge cases", () => {
   });
 
   it("two rapid refreshAll calls do not corrupt state", async () => {
-    makeClient(onlineSummary());
+    mockPihole();
     const store = useInstanceStore();
     store.addInstance({
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await Promise.all([store.refreshAll(), store.refreshAll()]);
     expect(store.instances[0].status).toBe("online");

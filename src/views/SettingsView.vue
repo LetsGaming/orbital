@@ -47,9 +47,6 @@
                 <div class="instance-row-url text-mono text-muted text-sm">
                   {{ inst.url }}
                 </div>
-                <div class="text-xs text-muted mt-1">
-                  API {{ inst.apiVersion }}
-                </div>
               </div>
             </div>
             <div class="instance-row-actions">
@@ -205,7 +202,11 @@ import { useInstanceStore } from "@/stores/instanceStore";
 import { useNotificationStore } from "@/stores/notificationStore";
 import { useAppSettings } from "@/composables/useAppSettings";
 import PiholeApiService from "@/services/piholeApi";
-import type { PiholeInstance, NewInstanceConfig } from "@/types/instance";
+import {
+  isLegacyRecord,
+  type PiholeInstance,
+  type NewInstanceConfig,
+} from "@/types/instance";
 
 const { settings, load, save } = useAppSettings();
 
@@ -336,7 +337,10 @@ export default defineComponent({
           if (!data.instances) throw new Error("Invalid config file");
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           data.instances.forEach((cfg: any) =>
-            this.instanceStore.addInstance(cfg),
+            this.instanceStore.addInstance({
+              ...cfg,
+              legacyV5: isLegacyRecord(cfg),
+            }),
           );
           if (data.settings) {
             Object.assign(this.settings, data.settings);

@@ -9,8 +9,7 @@
  *   white        — exact allow-list
  *   regex_black  — regex deny-list
  *   regex_white  — regex allow-list
- *   local_dns    — custom A/AAAA records  (v6: GET /api/config/dns/hosts,
- *                                          v5: GET ?customdns&action=get)
+ *   local_dns    : custom A/AAAA records  (GET /api/config/dns/hosts)
  *
  * Two strategies:
  *   merge     — additive only, never removes entries that exist on the target
@@ -25,7 +24,6 @@
 import type { PiholeInstance } from "@/types/instance";
 import type { Adlist, DomainEntry, DomainListType } from "@/types/api";
 import PiholeApiService, {
-  _v5Client,
   _v6Client,
   ensureV6Session,
 } from "@/services/piholeApi";
@@ -105,30 +103,19 @@ function categoryLabel(cat: SyncCategory): string {
 // ─── Local DNS API ────────────────────────────────────────────────────────────
 
 async function getLocalDns(instance: PiholeInstance): Promise<LocalDnsRecord[]> {
-  if (instance.apiVersion === "v6") {
-    await ensureV6Session(instance);
-    const client = _v6Client(instance);
-    try {
-      const { data } = await client.get<{
-        config?: { dns?: { hosts?: string[] } };
-      }>("/api/config/dns/hosts");
-      const hosts = data?.config?.dns?.hosts ?? [];
-      return hosts.flatMap((line) => {
-        const parts = line.trim().split(/\s+/);
-        if (parts.length < 2) return [];
-        const [ip, ...domains] = parts;
-        return domains.map((domain) => ({ domain, ip }));
-      });
-    } catch {
-      return [];
-    }
-  }
-
+  await ensureV6Session(instance);
+  const client = _v6Client(instance);
   try {
-    const { data } = await _v5Client(instance).get<{
-      data?: Array<[string, string]>;
-    }>("/admin/api.php", { params: { customdns: "", action: "get" } });
-    return (data.data ?? []).map(([domain, ip]) => ({ domain, ip }));
+    const { data } = await client.get<{
+      config?: { dns?: { hosts?: string[] } };
+    }>("/api/config/dns/hosts");
+    const hosts = data?.config?.dns?.hosts ?? [];
+    return hosts.flatMap((line) => {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 2) return [];
+      const [ip, ...domains] = parts;
+      return domains.map((domain) => ({ domain, ip }));
+    });
   } catch {
     return [];
   }
@@ -138,46 +125,32 @@ async function addLocalDnsRecord(
   instance: PiholeInstance,
   record: LocalDnsRecord,
 ): Promise<void> {
-  if (instance.apiVersion === "v6") {
-    await ensureV6Session(instance);
-    const client = _v6Client(instance);
-    // v6 stores custom DNS hosts as plain-text lines ("ip domain").
-    // The correct endpoint is PUT /api/config/dns/hosts/{entry} where the
-    // entry is the URL-encoded "ip domain" line.
-    const entry = encodeURIComponent(`${record.ip} ${record.domain}`);
-    try {
-      await client.put(`/api/config/dns/hosts/${entry}`);
-    } catch (err: unknown) {
-      // Pi-hole returns 201 Created, but browsers block reading the CORS
-      // preflight response — Axios throws even though the PUT succeeded.
-      // Treat any network error on this call as success; real failures
-      // (404, 401, 500) will surface as HTTP errors before the CORS block.
-      const status = (err as { response?: { status?: number } })?.response?.status;
-      if (status !== undefined) throw err; // real HTTP error — re-throw
-      // otherwise it's a CORS-blocked success — swallow silently
-    }
-    return;
+  await ensureV6Session(instance);
+  const client = _v6Client(instance);
+  // v6 stores custom DNS hosts as plain-text lines ("ip domain").
+  // The correct endpoint is PUT /api/config/dns/hosts/{entry} where the
+  // entry is the URL-encoded "ip domain" line.
+  const entry = encodeURIComponent(`${record.ip} ${record.domain}`);
+  try {
+    await client.put(`/api/config/dns/hosts/${entry}`);
+  } catch (err: unknown) {
+    // Pi-hole returns 201 Created, but browsers block reading the CORS
+    // preflight response, so Axios throws even though the PUT succeeded.
+    // Treat any network error on this call as success; real failures
+    // (404, 401, 500) will surface as HTTP errors before the CORS block.
+    const status = (err as { response?: { status?: number } })?.response?.status;
+    if (status !== undefined) throw err;
   }
-  await _v5Client(instance).get("/admin/api.php", {
-    params: { customdns: "", action: "add", ip: record.ip, domain: record.domain },
-  });
 }
 
 async function removeLocalDnsRecord(
   instance: PiholeInstance,
   record: LocalDnsRecord,
 ): Promise<void> {
-  if (instance.apiVersion === "v6") {
-    await ensureV6Session(instance);
-    const client = _v6Client(instance);
-    // v6: DELETE /api/config/dns/hosts/{url-encoded "ip domain"}
-    const entry = encodeURIComponent(`${record.ip} ${record.domain}`);
-    await client.delete(`/api/config/dns/hosts/${entry}`);
-    return;
-  }
-  await _v5Client(instance).get("/admin/api.php", {
-    params: { customdns: "", action: "delete", ip: record.ip, domain: record.domain },
-  });
+  await ensureV6Session(instance);
+  const client = _v6Client(instance);
+  const entry = encodeURIComponent(`${record.ip} ${record.domain}`);
+  await client.delete(`/api/config/dns/hosts/${entry}`);
 }
 
 // ─── Per-category fetch from source ──────────────────────────────────────────

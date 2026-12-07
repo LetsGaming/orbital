@@ -14,159 +14,171 @@ const inst: PiholeInstance = {
   name: "Test",
   url: "http://pi.hole",
   apiToken: "test-token",
-  apiVersion: "v5",
   status: "online",
   addedAt: "",
 };
 
-function mockCreate(getData: unknown, postData: unknown = { success: true }) {
-  const mockGet = vi.fn().mockResolvedValue({ data: getData });
-  const mockPost = vi.fn().mockResolvedValue({ data: postData });
+const AUTH = { session: { sid: "sid-abc", valid: true } };
+const SUMMARY = {
+  queries: {
+    total: 9492,
+    blocked: 659,
+    percent_blocked: 6.94,
+    forwarded: 1624,
+    cached: 6721,
+  },
+  clients: { active: 18, total: 18 },
+  gravity: { domains_being_blocked: 1950125, last_update: 1774168828 },
+};
+const BLOCKING = { blocking: "enabled" };
+
+/** `get` answers by URL; any URL not listed answers with an empty body. */
+function mockCreate(
+  get: Record<string, unknown> = {},
+  postResponse: unknown = {},
+) {
+  const mockGet = vi.fn((url: string) =>
+    Promise.resolve({ data: get[url] ?? {} }),
+  );
+  const mockPost = vi.fn((url: string, ..._rest: unknown[]) =>
+    Promise.resolve({ data: url === "/api/auth" ? AUTH : postResponse }),
+  );
+  const mockDelete = vi.fn().mockResolvedValue({ data: {} });
   vi.mocked(axios.create).mockReturnValue({
     get: mockGet,
     post: mockPost,
-    interceptors: { request: { use: vi.fn((fn: unknown) => fn) } },
+    delete: mockDelete,
+    interceptors: { request: { use: vi.fn() } },
   } as unknown as AxiosInstance);
-  return { mockGet, mockPost };
+  return { mockGet, mockPost, mockDelete };
+}
+
+const SUMMARY_ROUTES = {
+  "/api/stats/summary": SUMMARY,
+  "/api/dns/blocking": BLOCKING,
+};
+
+function mockNetworkError(message: string) {
+  vi.mocked(axios.create).mockReturnValue({
+    get: vi.fn().mockRejectedValue(new Error(message)),
+    post: vi.fn().mockResolvedValue({ data: AUTH }),
+    interceptors: { request: { use: vi.fn() } },
+  } as unknown as AxiosInstance);
 }
 
 describe("PiholeApiService.getQueryLog", () => {
-  it("parses raw arrays into QueryEntry objects", async () => {
-    const payload = {
-      data: [
-        [
-          1700000001,
-          "A",
-          "example.com",
-          "192.168.1.10",
-          "2",
-          "0",
-          "g",
-          "3",
-          "1ms",
+  it("maps API rows into QueryEntry objects", async () => {
+    const { mockGet } = mockCreate({
+      "/api/queries": {
+        queries: [
+          {
+            time: 1700000001,
+            type: "A",
+            domain: "example.com",
+            status: "FORWARDED",
+            client: { ip: "192.168.1.10" },
+          },
         ],
-      ],
-    };
-    const { mockGet } = mockCreate(payload);
+      },
+    });
     const result = await PiholeApiService.getQueryLog(inst, 100);
-    expect(mockGet).toHaveBeenCalledWith(
-      "/admin/api.php",
-      expect.objectContaining({
-        params: expect.objectContaining({ getAllQueries: 100 }),
-      }),
-    );
+    expect(mockGet).toHaveBeenCalledWith("/api/queries", {
+      params: { max_results: 100 },
+    });
     expect(result[0].domain).toBe("example.com");
     expect(result[0].status).toBe("allowed");
     expect(result[0].timestamp).toBe(1700000001 * 1000);
   });
 
   it("returns empty array when data missing", async () => {
-    mockCreate({});
+    mockCreate();
     expect(await PiholeApiService.getQueryLog(inst, 50)).toHaveLength(0);
   });
 });
 
 describe("PiholeApiService list management", () => {
-  it("getList returns data array for blacklist", async () => {
+  it("getList returns domains for blacklist", async () => {
     mockCreate({
-      data: [{ id: 1, domain: "evil.com", enabled: 1, comment: "" }],
+      "/api/domains/deny/exact": {
+        domains: [{ id: 1, domain: "evil.com", enabled: true, comment: "" }],
+      },
     });
     const r = await PiholeApiService.getList(inst, "black");
     expect(r[0].domain).toBe("evil.com");
   });
 
   it("getList returns empty array when no data", async () => {
-    mockCreate({});
+    mockCreate();
     expect(await PiholeApiService.getList(inst, "white")).toEqual([]);
   });
 
-  it("addToList posts with add param", async () => {
-    const { mockPost } = mockCreate({});
+  it("addToList posts the domain", async () => {
+    const { mockPost } = mockCreate();
     await PiholeApiService.addToList(inst, "black", "tracker.com", "block");
     expect(mockPost).toHaveBeenCalledWith(
-      "/admin/api.php",
-      null,
-      expect.objectContaining({
-        params: expect.objectContaining({ list: "black", add: "tracker.com" }),
-      }),
+      "/api/domains/deny/exact",
+      expect.objectContaining({ domain: "tracker.com" }),
     );
   });
 
-  it("addToList throws when success is false", async () => {
-    mockCreate({}, { success: false, message: "Already exists" } as unknown);
+  it("addToList throws on an error body", async () => {
+    mockCreate({}, { error: { message: "Already exists" } });
     await expect(
       PiholeApiService.addToList(inst, "black", "dupe.com"),
     ).rejects.toThrow("Already exists");
   });
 
-  it("removeFromList posts with sub param", async () => {
-    const { mockPost } = mockCreate({});
+  it("removeFromList deletes the domain", async () => {
+    const { mockDelete } = mockCreate();
     await PiholeApiService.removeFromList(inst, "white", "safe.com");
-    expect(mockPost).toHaveBeenCalledWith(
-      "/admin/api.php",
-      null,
-      expect.objectContaining({
-        params: expect.objectContaining({ sub: "safe.com" }),
-      }),
+    expect(mockDelete).toHaveBeenCalledWith(
+      "/api/domains/allow/exact/safe.com",
     );
   });
 });
 
 describe("PiholeApiService adlist management", () => {
-  it("getAdlists returns data array", async () => {
+  it("getAdlists returns lists", async () => {
     mockCreate({
-      data: [
-        {
-          id: 1,
-          address: "https://hosts.file/list.txt",
-          enabled: 1,
-          comment: "",
-        },
-      ],
+      "/api/lists": {
+        lists: [
+          {
+            id: 1,
+            address: "https://hosts.file/list.txt",
+            enabled: true,
+            comment: "",
+          },
+        ],
+      },
     });
     expect((await PiholeApiService.getAdlists(inst))[0].address).toBe(
       "https://hosts.file/list.txt",
     );
   });
 
-  it("addAdlist posts to adlist endpoint", async () => {
-    const { mockPost } = mockCreate({});
+  it("addAdlist posts to the lists endpoint", async () => {
+    const { mockPost } = mockCreate();
     await PiholeApiService.addAdlist(
       inst,
       "https://new.list/domains.txt",
       "New",
     );
     expect(mockPost).toHaveBeenCalledWith(
-      "/admin/api.php",
-      null,
-      expect.objectContaining({
-        params: expect.objectContaining({
-          list: "adlist",
-          add: "https://new.list/domains.txt",
-        }),
-      }),
+      "/api/lists",
+      expect.objectContaining({ address: "https://new.list/domains.txt" }),
+      { params: { type: "block" } },
     );
   });
 
-  it("removeAdlist posts sub param", async () => {
-    const { mockPost } = mockCreate({});
-    await PiholeApiService.removeAdlist(inst, "https://old.list/domains.txt");
-    expect(mockPost).toHaveBeenCalledWith(
-      "/admin/api.php",
-      null,
-      expect.objectContaining({
-        params: expect.objectContaining({
-          sub: "https://old.list/domains.txt",
-        }),
-      }),
-    );
+  it("removeAdlist throws when the list is unknown", async () => {
+    mockCreate();
+    await expect(
+      PiholeApiService.removeAdlist(inst, "https://old.list/domains.txt"),
+    ).rejects.toThrow("Adlist not found");
   });
 
   it("addAdlist throws on failure", async () => {
-    mockCreate({}, {
-      success: false,
-      message: "URL already exists",
-    } as unknown);
+    mockCreate({}, { error: { message: "URL already exists" } });
     await expect(
       PiholeApiService.addAdlist(inst, "https://dupe.list"),
     ).rejects.toThrow("URL already exists");
@@ -174,21 +186,28 @@ describe("PiholeApiService adlist management", () => {
 });
 
 describe("PiholeApiService.getVersions", () => {
-  it("fetches version data", async () => {
-    mockCreate({ core_current: "v5.17.1", FTL_current: "v5.23" });
+  it("falls back to the tag", async () => {
+    mockCreate({
+      "/api/info/version": {
+        version: { core: { tag: "v6.0.5" }, FTL: { tag: "v6.0.4" } },
+      },
+    });
     const r = await PiholeApiService.getVersions(inst);
-    expect(r.core_current).toBe("v5.17.1");
+    expect(r.core_current).toBe("v6.0.5");
+    expect(r.FTL_current).toBe("v6.0.4");
   });
 });
 
 describe("PiholeApiService.getOverTimeData", () => {
   it("returns domains and ads", async () => {
-    mockCreate({ domains_over_time: { "1": 5 }, ads_over_time: { "1": 1 } });
+    mockCreate({
+      "/api/history": { history: [{ timestamp: 1, total: 5, blocked: 1 }] },
+    });
     const r = await PiholeApiService.getOverTimeData(inst);
     expect(r.domains["1"]).toBe(5);
   });
   it("returns empty objects when absent", async () => {
-    mockCreate({});
+    mockCreate();
     const r = await PiholeApiService.getOverTimeData(inst);
     expect(r.domains).toEqual({});
   });
@@ -196,16 +215,24 @@ describe("PiholeApiService.getOverTimeData", () => {
 
 describe("PiholeApiService.getTopDomains", () => {
   it("normalises keys to topDomains/topBlocked", async () => {
-    mockCreate({ top_queries: { "g.com": 500 }, top_ads: { "bad.com": 100 } });
+    mockCreate({
+      "/api/stats/top_domains": {
+        domains: [{ domain: "g.com", count: 500 }],
+      },
+    });
     const r = await PiholeApiService.getTopDomains(inst, 10);
     expect(r.topDomains["g.com"]).toBe(500);
-    expect(r.topBlocked["bad.com"]).toBe(100);
+    expect(r.topBlocked["g.com"]).toBe(500);
   });
 });
 
 describe("PiholeApiService.getTopClients", () => {
-  it("returns top_sources object", async () => {
-    mockCreate({ top_sources: { "10.0.0.1": 1000 } });
+  it("keys clients by name or ip", async () => {
+    mockCreate({
+      "/api/stats/top_clients": {
+        clients: [{ ip: "10.0.0.1", count: 1000 }],
+      },
+    });
     expect((await PiholeApiService.getTopClients(inst, 5))["10.0.0.1"]).toBe(
       1000,
     );
@@ -213,62 +240,46 @@ describe("PiholeApiService.getTopClients", () => {
 });
 
 describe("PiholeApiService blocking control", () => {
-  it("enableBlocking sends enable param", async () => {
-    const { mockGet } = mockCreate({ status: "enabled" });
+  it("enableBlocking posts blocking: true", async () => {
+    const { mockPost } = mockCreate({}, { blocking: "enabled" });
     await PiholeApiService.enableBlocking(inst);
-    expect(mockGet).toHaveBeenCalledWith(
-      "/admin/api.php",
-      expect.objectContaining({
-        params: expect.objectContaining({ enable: "" }),
-      }),
-    );
+    expect(mockPost).toHaveBeenCalledWith("/api/dns/blocking", {
+      blocking: true,
+    });
   });
 
-  it("disableBlocking with 0 sends disable:0", async () => {
-    const { mockGet } = mockCreate({ status: "disabled" });
+  it("disableBlocking with 0 sends no timer", async () => {
+    const { mockPost } = mockCreate({}, { blocking: "disabled" });
     await PiholeApiService.disableBlocking(inst, 0);
-    const call = mockGet.mock.calls[0] as [
-      string,
-      { params: Record<string, unknown> },
-    ];
-    expect(call[1].params["disable"]).toBe(0);
+    expect(mockPost).toHaveBeenCalledWith("/api/dns/blocking", {
+      blocking: false,
+    });
   });
 
-  it("disableBlocking with 300 sends disable:300", async () => {
-    const { mockGet } = mockCreate({ status: "disabled" });
+  it("disableBlocking with 300 sends timer: 300", async () => {
+    const { mockPost } = mockCreate({}, { blocking: "disabled" });
     await PiholeApiService.disableBlocking(inst, 300);
-    const call = mockGet.mock.calls[0] as [
-      string,
-      { params: Record<string, unknown> },
-    ];
-    expect(call[1].params["disable"]).toBe(300);
+    expect(mockPost).toHaveBeenCalledWith("/api/dns/blocking", {
+      blocking: false,
+      timer: 300,
+    });
   });
 });
 
 describe("PiholeApiService.testConnection", () => {
   it("returns ok:true on valid response", async () => {
-    mockCreate({
-      status: "enabled",
-      dns_queries_today: 0,
-      ads_blocked_today: 0,
-      ads_percentage_today: 0,
-      domains_being_blocked: 0,
-      unique_clients: 0,
-    });
+    mockCreate(SUMMARY_ROUTES);
     const r = await PiholeApiService.testConnection(inst);
     expect(r.ok).toBe(true);
   });
 
   it("returns ok:false when response invalid", async () => {
-    mockCreate({ something: "else" });
+    mockCreate({ "/api/stats/summary": { something: "else" } });
     expect((await PiholeApiService.testConnection(inst)).ok).toBe(false);
   });
 
   it("returns ok:false on network error", async () => {
-    vi.mocked(axios.create).mockReturnValue({
-      get: vi.fn().mockRejectedValue(new Error("ECONNREFUSED")),
-      interceptors: { request: { use: vi.fn((fn: unknown) => fn) } },
-    } as unknown as AxiosInstance);
+    mockNetworkError("ECONNREFUSED");
     const r = await PiholeApiService.testConnection(inst);
     expect(r.ok).toBe(false);
     expect(r.message).toContain("ECONNREFUSED");
@@ -312,7 +323,7 @@ describe("PiholeApiService.formatUptime", () => {
 
 describe("PiholeApiService v6 authentication", () => {
   it("v6 authenticates via POST /api/auth and uses X-FTL-SID header", async () => {
-    const v6: PiholeInstance = { ...inst, apiVersion: "v6" };
+    const v6: PiholeInstance = { ...inst };
     // Clear any cached session so auth fires fresh
     PiholeApiService.clearSession(v6.id);
 
@@ -342,7 +353,7 @@ describe("PiholeApiService v6 authentication", () => {
               gravity: { domains_being_blocked: 0, last_update: 0 },
             },
           });
-        return Promise.resolve({ data: { blocking: true } });
+        return Promise.resolve({ data: { blocking: "enabled" } });
       }),
       interceptors: {
         request: {
@@ -368,39 +379,5 @@ describe("PiholeApiService v6 authentication", () => {
     // Subsequent requests use X-FTL-SID
     expect(capturedHeaders["X-FTL-SID"]).toBe("test-session-123");
     PiholeApiService.clearSession(v6.id);
-  });
-
-  it("v5 sets auth param on every request", async () => {
-    let capturedParams: Record<string, unknown> | null = null;
-    vi.mocked(axios.create).mockReturnValue({
-      get: vi.fn().mockResolvedValue({
-        data: {
-          status: "enabled",
-          dns_queries_today: 0,
-          ads_blocked_today: 0,
-          ads_percentage_today: 0,
-          domains_being_blocked: 0,
-          unique_clients: 0,
-        },
-      }),
-      interceptors: {
-        request: {
-          use: vi.fn(
-            (
-              fn: (c: {
-                headers: Record<string, unknown>;
-                params: Record<string, unknown>;
-              }) => unknown,
-            ) => {
-              const c = { headers: {}, params: {} };
-              fn(c);
-              capturedParams = c.params;
-            },
-          ),
-        },
-      },
-    } as unknown as AxiosInstance);
-    await PiholeApiService.getSummary(inst);
-    expect(capturedParams?.["auth"]).toBe("test-token");
   });
 });

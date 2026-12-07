@@ -272,10 +272,6 @@ export default defineComponent({
     void this.loadData();
   },
 
-  beforeUnmount() {
-    this.instanceStore.stopPolling();
-  },
-
   methods: {
     async loadData(): Promise<void> {
       if (this.isAllMode) {

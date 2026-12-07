@@ -27,7 +27,6 @@ const mockInstance: PiholeInstance = {
   id: "test",
   url: "http://pi.hole",
   apiToken: "token",
-  apiVersion: "v5",
   name: "Test",
   status: "online",
   addedAt: "",
@@ -48,9 +47,9 @@ describe("HardwareService.getHardwareInfo", () => {
       },
     });
     vi.mocked(PiholeApiService.getVersions).mockResolvedValue({
-      core_current: "v5.17.1",
-      FTL_current: "v5.23",
-      web_current: "v5.20.1",
+      core_current: "v6.0.5",
+      FTL_current: "v6.0.4",
+      web_current: "v6.0.2",
     });
     vi.mocked(PiholeApiService.getSystemInfo).mockResolvedValue({
       cpu_percent: "34.5",
@@ -60,11 +59,7 @@ describe("HardwareService.getHardwareInfo", () => {
       mem_total: "4294967296",
       mem_used: "1073741824",
       mem_free: "3221225472",
-      disk_total: "32212254720",
-      disk_used: "16106127360",
-      disk_percent: "50.0",
       hostname: "pihole01",
-      local_ip: "192.168.1.100",
       interface: "eth0",
       uptime: "86400",
     });
@@ -85,25 +80,18 @@ describe("HardwareService.getHardwareInfo", () => {
     expect(info.memPercent).toBeCloseTo(25, 0);
   });
 
-  it("populates disk fields", async () => {
-    const info = await HardwareService.getHardwareInfo(mockInstance);
-    expect(info.diskTotal).toBe(32212254720);
-    expect(info.diskPercent).toBe(50.0);
-  });
-
   it("populates network and uptime fields", async () => {
     const info = await HardwareService.getHardwareInfo(mockInstance);
     expect(info.hostname).toBe("pihole01");
-    expect(info.ipAddress).toBe("192.168.1.100");
     expect(info.uptimeSeconds).toBe(86400);
     expect(info.uptimeFormatted).toBe("1d");
   });
 
   it("populates version fields", async () => {
     const info = await HardwareService.getHardwareInfo(mockInstance);
-    expect(info.piholeVersion).toBe("v5.17.1");
-    expect(info.ftlVersion).toBe("v5.23");
-    expect(info.webVersion).toBe("v5.20.1");
+    expect(info.piholeVersion).toBe("v6.0.5");
+    expect(info.ftlVersion).toBe("v6.0.4");
+    expect(info.webVersion).toBe("v6.0.2");
   });
 
   it("populates gravityLastUpdate as Date", async () => {
@@ -140,15 +128,6 @@ describe("HardwareService.getHardwareInfo", () => {
     expect(info.cpuTemp).toBeNull();
     expect(info.hostname).toBeNull();
     expect(info.piholeVersion).toBeNull();
-  });
-
-  it("falls back to cpu_usage from summary when sysInfo has no cpu_percent", async () => {
-    vi.mocked(PiholeApiService.getSummary).mockResolvedValue({
-      cpu_usage: "22.2",
-    } as never);
-    vi.mocked(PiholeApiService.getSystemInfo).mockResolvedValue({});
-    const info = await HardwareService.getHardwareInfo(mockInstance);
-    expect(info.cpuLoad).toBe(22.2);
   });
 
   it("calculates memPercent from total/used when mem_percent absent", async () => {

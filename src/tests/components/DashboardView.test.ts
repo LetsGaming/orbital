@@ -30,6 +30,17 @@ vi.mock("@/services/piholeApi", () => ({
   },
 }));
 
+import PiholeApiService from "@/services/piholeApi";
+
+/** Keeps the refresh started by addInstance from overwriting seeded data. */
+function holdRefresh(calls: number) {
+  for (let i = 0; i < calls; i++) {
+    vi.mocked(PiholeApiService.getSummary).mockReturnValueOnce(
+      new Promise(() => {}),
+    );
+  }
+}
+
 const router = createRouter({
   history: createMemoryHistory(),
   routes: [
@@ -97,13 +108,11 @@ describe("DashboardView", () => {
       name: "Pi A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "Pi B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await w.vm.$nextTick();
     expect(w.findAll(".instance-card")).toHaveLength(2);
@@ -123,19 +132,18 @@ describe("DashboardView", () => {
   });
 
   it("aggregate sums queries across instances", async () => {
+    holdRefresh(2);
     const w = createWrapper();
     const store = useInstanceStore();
     store.addInstance({
       name: "A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const [idA, idB] = store.instances.map((i) => i.id);
     store.summaryData[idA] = {
@@ -162,13 +170,13 @@ describe("DashboardView", () => {
   });
 
   it("aggregate avgBlockRate calculated correctly", async () => {
+    holdRefresh(1);
     const w = createWrapper();
     const store = useInstanceStore();
     store.addInstance({
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const id = store.instances[0].id;
     store.summaryData[id] = {
@@ -190,7 +198,6 @@ describe("DashboardView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     expect(w.vm.globalStatusLabel).toBe("All Blocking");
@@ -208,7 +215,6 @@ describe("DashboardView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     expect(w.vm.globalStatusBadgeClass).toBe("badge-green");
@@ -233,7 +239,6 @@ describe("DashboardView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const id = store.instances[0].id;
     store.instances[0].status = "online";
@@ -250,7 +255,6 @@ describe("DashboardView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     const spy = vi.spyOn(store, "enableAllBlocking");
@@ -266,7 +270,6 @@ describe("DashboardView", () => {
       name: "Pi",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await store.refreshAll();
     await w.vm.onDisableAll(300);

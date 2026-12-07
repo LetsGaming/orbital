@@ -115,7 +115,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     await w.vm.$nextTick();
     expect(w.find(".instance-tabs").exists()).toBe(true);
@@ -130,7 +129,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const w = mount(BlockListsView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -148,7 +146,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const w = mount(BlockListsView, {
       global: { plugins: [pinia], stubs: STUBS },
@@ -169,7 +166,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     w.vm.switchTab("black");
@@ -183,13 +179,11 @@ describe("BlockListsView", () => {
       name: "A",
       url: "http://pi.a",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     store.addInstance({
       name: "B",
       url: "http://pi.b",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     const idB = store.instances[1].id;
     w.vm.selectInstance(idB);
@@ -203,7 +197,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     w.vm.newAdlistUrl = "https://example.com/list.txt";
@@ -222,7 +215,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     await w.vm.removeAdlist("https://old.list/hosts.txt");
@@ -239,7 +231,6 @@ describe("BlockListsView", () => {
       name: "Test",
       url: "http://pi.hole",
       apiToken: "tok",
-      apiVersion: "v5",
     });
     w.vm.selectedInstanceId = store.instances[0].id;
     await w.vm.triggerGravityUpdate();

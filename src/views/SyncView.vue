@@ -34,7 +34,6 @@
               />
               <span class="ipb-name">{{ inst.name }}</span>
               <span class="ipb-url text-muted text-xs">{{ inst.url }}</span>
-              <span class="badge badge-gray ipb-ver">{{ inst.apiVersion }}</span>
             </button>
           </div>
         </div>
@@ -64,7 +63,6 @@
               />
               <span class="ipb-name">{{ inst.name }}</span>
               <span class="ipb-url text-muted text-xs">{{ inst.url }}</span>
-              <span class="badge badge-gray ipb-ver">{{ inst.apiVersion }}</span>
               <ion-icon
                 v-if="targetIds.has(inst.id)"
                 :icon="checkmarkCircleOutline"
@@ -527,9 +525,6 @@ export default defineComponent({
 .ipb-url {
   font-family: var(--font-mono);
   word-break: break-all;
-}
-.ipb-ver {
-  margin-top: 2px;
 }
 .ipb-check {
   position: absolute;

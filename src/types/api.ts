@@ -29,7 +29,7 @@ export interface QueryEntry {
   client: string;
   statusCode: number;
   status: QueryStatus;
-  /** v6 only: raw status string from Pi-hole, e.g. "GRAVITY", "FORWARDED", "CACHE_STALE" */
+  /** Raw status string from Pi-hole, e.g. "GRAVITY", "FORWARDED", "CACHE_STALE" */
   rawStatus?: string;
 }
 
@@ -82,11 +82,8 @@ export interface OverTimeData {
 
 export interface PiholeVersions {
   core_current?: string;
-  core_version?: string;
   FTL_current?: string;
-  FTL_version?: string;
   web_current?: string;
-  web_version?: string;
 }
 
 // ─── Connection Test ─────────────────────────────────────────────────────────

@@ -4,9 +4,8 @@
  * Key design decisions:
  *
  * 1. SINGLE POLLING OWNER
- *    The store owns the 30 s poll loop exclusively. Views must not call
- *    refreshAll / startPolling / loadFromStorage. Legacy call sites are kept
- *    as no-ops so nothing throws.
+ *    The store owns the 30 s poll loop exclusively. Views must not start or
+ *    stop it.
  *
  * 2. DEDUPLICATED REFRESHES
  *    Only one getSummary request is allowed in-flight per instance at a time.
@@ -29,10 +28,12 @@
 
 import { defineStore } from "pinia";
 import PiholeApiService from "@/services/piholeApi";
-import type {
-  PiholeInstance,
-  NewInstanceConfig,
-  UpdateInstanceConfig,
+import {
+  LEGACY_V5_MESSAGE,
+  isLegacyRecord,
+  type PiholeInstance,
+  type NewInstanceConfig,
+  type UpdateInstanceConfig,
 } from "@/types/instance";
 import type { PiholeSummary } from "@/types/api";
 
@@ -135,7 +136,15 @@ export const useInstanceStore = defineStore("instance", {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw) as PersistedState;
-        this.instances = parsed.instances ?? [];
+        this.instances = (parsed.instances ?? []).map((stored) => {
+          const { apiVersion, ...instance } = stored as PiholeInstance & {
+            apiVersion?: string;
+          };
+          return {
+            ...instance,
+            legacyV5: isLegacyRecord({ ...instance, apiVersion }),
+          };
+        });
         this.activeInstanceId = parsed.activeInstanceId ?? null;
 
         if (
@@ -192,7 +201,7 @@ export const useInstanceStore = defineStore("instance", {
         name: config.name,
         url: config.url.replace(/\/$/, ""),
         apiToken: config.apiToken,
-        apiVersion: config.apiVersion ?? "v5",
+        legacyV5: config.legacyV5 ?? false,
         status: "unknown",
         addedAt: new Date().toISOString(),
       };
@@ -214,11 +223,16 @@ export const useInstanceStore = defineStore("instance", {
       const idx = this.instances.findIndex((i) => i.id === id);
       if (idx === -1) throw new Error(`Instance ${id} not found`);
 
-      const allowed = ["name", "url", "apiToken", "apiVersion"] as const;
+      const allowed = ["name", "url", "apiToken"] as const;
       const updated = { ...this.instances[idx] };
       allowed.forEach((key) => {
         if (key in updates) (updated as any)[key] = (updates as any)[key]; // eslint-disable-line @typescript-eslint/no-explicit-any
       });
+
+      // Only a different secret counts: re-saving the v5 token must not unlock it.
+      if (updates.apiToken && updates.apiToken !== this.instances[idx].apiToken) {
+        updated.legacyV5 = false;
+      }
 
       const next = [...this.instances];
       next[idx] = updated;
@@ -262,6 +276,12 @@ export const useInstanceStore = defineStore("instance", {
     async refreshInstance(id: string): Promise<void> {
       const instance = this.instances.find((i) => i.id === id);
       if (!instance) return;
+
+      if (instance.legacyV5) {
+        this.errors = { ...this.errors, [id]: LEGACY_V5_MESSAGE };
+        this._setInstanceStatus(id, "offline");
+        return;
+      }
 
       // DEDUPLICATION: if a request is already in-flight, drop this call.
       // The pending request will update state when it resolves.
@@ -415,15 +435,5 @@ export const useInstanceStore = defineStore("instance", {
       }
     },
 
-    // ── Legacy no-op shims (called from views, now handled by _boot) ─────────
-    loadFromStorage(): void {
-      /* no-op */
-    },
-    startPolling(): void {
-      /* no-op */
-    },
-    stopPolling(): void {
-      /* no-op */
-    },
   },
 });

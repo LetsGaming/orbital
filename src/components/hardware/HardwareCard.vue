@@ -79,15 +79,6 @@
           :severity-class="hwService.severityClass(hwData.memPercent)"
           :sub="memSub"
         />
-        <MetricGauge
-          v-if="hwData.diskPercent != null"
-          label="DISK USAGE"
-          :display-value="`${hwData.diskPercent.toFixed(0)}%`"
-          :bar-percent="hwData.diskPercent"
-          :value-color="loadColor(hwData.diskPercent)"
-          :severity-class="hwService.severityClass(hwData.diskPercent)"
-          :sub="diskSub"
-        />
       </div>
 
       <!-- Info rows — only rendered when non-null -->
@@ -95,10 +86,6 @@
         <div v-if="hwData.hostname" class="hw-info-row">
           <span class="hw-info-label">Hostname</span>
           <span class="hw-info-value mono">{{ hwData.hostname }}</span>
-        </div>
-        <div v-if="hwData.ipAddress" class="hw-info-row">
-          <span class="hw-info-label">IP Address</span>
-          <span class="hw-info-value mono">{{ hwData.ipAddress }}</span>
         </div>
         <div v-if="hwData.uptimeFormatted" class="hw-info-row">
           <span class="hw-info-label">Uptime</span>
@@ -189,10 +176,6 @@ export default defineComponent({
       if (!this.hwData?.memUsed || !this.hwData?.memTotal) return undefined;
       return `${HardwareService.formatBytes(this.hwData.memUsed)} / ${HardwareService.formatBytes(this.hwData.memTotal)}`;
     },
-    diskSub(): string | undefined {
-      if (!this.hwData?.diskUsed || !this.hwData?.diskTotal) return undefined;
-      return `${HardwareService.formatBytes(this.hwData.diskUsed)} / ${HardwareService.formatBytes(this.hwData.diskTotal)}`;
-    },
     noData(): boolean {
       const d = this.hwData;
       if (!d) return true;
@@ -200,7 +183,6 @@ export default defineComponent({
         d.cpuLoad,
         d.cpuTemp,
         d.memPercent,
-        d.diskPercent,
         d.hostname,
         d.uptimeFormatted,
       ].every((v) => v == null);

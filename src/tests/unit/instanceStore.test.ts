@@ -10,6 +10,8 @@ import { setActivePinia, createPinia } from "pinia";
 import { useInstanceStore } from "@/stores/instanceStore";
 import type { NewInstanceConfig, PiholeInstance } from "@/types/instance";
 import type { PiholeSummary } from "@/types/api";
+import { LEGACY_V5_MESSAGE } from "@/types/instance";
+import { flushPromises } from "@vue/test-utils";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -37,7 +39,6 @@ function cfg(overrides: Partial<NewInstanceConfig> = {}): NewInstanceConfig {
     name: "Test Pi-hole",
     url: "http://192.168.1.100",
     apiToken: "abc123",
-    apiVersion: "v5",
     ...overrides,
   };
 }
@@ -353,6 +354,7 @@ describe("instanceStore getters", () => {
     const store = useInstanceStore();
     store.addInstance(cfg({ name: "Online" }));
     store.addInstance(cfg({ name: "Offline" }));
+    await flushPromises();
 
     vi.mocked(PiholeApiService.getSummary)
       .mockResolvedValueOnce(VALID_SUMMARY)
@@ -399,6 +401,7 @@ describe("instanceStore getters", () => {
     const store = useInstanceStore();
     store.addInstance(cfg({ name: "A" }));
     store.addInstance(cfg({ name: "B" }));
+    await flushPromises();
     vi.mocked(PiholeApiService.getSummary)
       .mockResolvedValueOnce({ ...VALID_SUMMARY, status: "enabled" })
       .mockResolvedValueOnce({ ...VALID_SUMMARY, status: "disabled" });
@@ -415,7 +418,7 @@ describe("instanceStore getters", () => {
 
 // ── Persistence ───────────────────────────────────────────────────────────────
 describe("instanceStore persistence", () => {
-  it("loadFromStorage restores instances", () => {
+  it("_loadFromStorage restores instances", () => {
     const mockStorage = {
       instances: [
         {
@@ -423,7 +426,6 @@ describe("instanceStore persistence", () => {
           name: "Restored",
           url: "http://pi.hole",
           apiToken: "tok",
-          apiVersion: "v5",
           status: "unknown",
           addedAt: "",
         },
@@ -433,7 +435,7 @@ describe("instanceStore persistence", () => {
     localStorage.setItem("orbital_instances", JSON.stringify(mockStorage));
 
     const store = useInstanceStore();
-    store.loadFromStorage();
+    store._loadFromStorage();
     expect(store.instances).toHaveLength(1);
     expect(store.instances[0].name).toBe("Restored");
     expect(store.activeInstanceId).toBe("ph_abc");
@@ -449,7 +451,6 @@ describe("instanceStore persistence", () => {
             name: "R",
             url: "http://pi.hole",
             apiToken: "t",
-            apiVersion: "v5",
             status: "unknown",
             addedAt: "",
           },
@@ -458,7 +459,7 @@ describe("instanceStore persistence", () => {
       }),
     );
     const store = useInstanceStore();
-    store.loadFromStorage();
+    store._loadFromStorage();
     expect(store.loading["ph_abc"]).toBe(false);
     expect(store.errors["ph_abc"]).toBeNull();
     expect(store._failCount["ph_abc"]).toBe(0);
@@ -474,7 +475,6 @@ describe("instanceStore persistence", () => {
             name: "Only",
             url: "http://pi.hole",
             apiToken: "t",
-            apiVersion: "v5",
             status: "unknown",
             addedAt: "",
           },
@@ -483,49 +483,113 @@ describe("instanceStore persistence", () => {
       }),
     );
     const store = useInstanceStore();
-    store.loadFromStorage();
+    store._loadFromStorage();
     expect(store.activeInstanceId).toBe("ph_xyz");
   });
 
   it("handles corrupted localStorage gracefully", () => {
     localStorage.setItem("orbital_instances", "not-valid-json{{{");
     const store = useInstanceStore();
-    expect(() => store.loadFromStorage()).not.toThrow();
+    expect(() => store._loadFromStorage()).not.toThrow();
     expect(store.instances).toHaveLength(0);
   });
 });
 
 // ── Polling ───────────────────────────────────────────────────────────────────
 describe("instanceStore polling", () => {
-  it("startPolling calls refreshAll on interval", async () => {
+  it("_startPolling calls refreshAll on interval", async () => {
     const store = useInstanceStore();
     store.addInstance(cfg());
     await store.refreshAll();
     vi.mocked(PiholeApiService.getSummary).mockClear();
 
-    store.startPolling();
-    vi.advanceTimersByTime(2500);
-    await Promise.resolve();
+    store._startPolling();
+    await vi.advanceTimersByTimeAsync(30_000);
 
     expect(vi.mocked(PiholeApiService.getSummary)).toHaveBeenCalled();
-    store.stopPolling();
+    store._stopPolling();
   });
 
-  it("stopPolling prevents further calls", async () => {
+  it("_stopPolling prevents further calls", async () => {
     const store = useInstanceStore();
     store.addInstance(cfg());
-    store.startPolling();
-    store.stopPolling();
+    store._startPolling();
+    store._stopPolling();
     vi.mocked(PiholeApiService.getSummary).mockClear();
-    vi.advanceTimersByTime(3000);
+    vi.advanceTimersByTime(30_000);
     expect(PiholeApiService.getSummary).not.toHaveBeenCalled();
   });
 
-  it("calling startPolling twice does not double-poll", () => {
+  it("calling _startPolling twice does not double-poll", () => {
     const store = useInstanceStore();
-    store.startPolling();
-    store.startPolling();
+    store._startPolling();
+    store._startPolling();
     expect(store._pollHandle).toBeTruthy();
-    store.stopPolling();
+    store._stopPolling();
+  });
+});
+
+// ── Legacy v5 instances ───────────────────────────────────────────────────────
+function seed(extra: Record<string, unknown>) {
+  localStorage.setItem(
+    "orbital_instances",
+    JSON.stringify({
+      instances: [
+        { id: "a", name: "A", url: "http://a", apiToken: "t", ...extra },
+      ],
+      activeInstanceId: "a",
+    }),
+  );
+  const store = useInstanceStore();
+  store._loadFromStorage();
+  return store;
+}
+
+describe("instanceStore legacy v5 instances", () => {
+  it("flags a stored v5 instance and never calls the API for it", async () => {
+    const s = seed({ apiVersion: "v5" });
+    await s.refreshAll();
+    expect(s.instances[0].legacyV5).toBe(true);
+    expect(s.instances[0].status).toBe("offline");
+    expect(s.errors.a).toBe(LEGACY_V5_MESSAGE);
+    expect(PiholeApiService.getSummary).not.toHaveBeenCalled();
+  });
+
+  it("flags a stored instance without apiVersion", () => {
+    expect(seed({}).instances[0].legacyV5).toBe(true);
+  });
+
+  it("does not flag a stored v6 instance and drops apiVersion", () => {
+    const s = seed({ apiVersion: "v6" });
+    expect(s.instances[0].legacyV5).toBe(false);
+    expect(s.instances[0]).not.toHaveProperty("apiVersion");
+  });
+
+  it("keeps a newly added instance unflagged after a reload", () => {
+    useInstanceStore().addInstance(cfg());
+    setActivePinia(createPinia());
+    const s = useInstanceStore();
+    s._loadFromStorage();
+    expect(s.instances[0].legacyV5).toBe(false);
+  });
+
+  it("keeps the flag of an added legacy config across a reload", () => {
+    useInstanceStore().addInstance(cfg({ legacyV5: true }));
+    setActivePinia(createPinia());
+    const s = useInstanceStore();
+    s._loadFromStorage();
+    expect(s.instances[0].legacyV5).toBe(true);
+  });
+
+  it("clears legacyV5 when a new password is saved", () => {
+    const s = seed({ apiVersion: "v5" });
+    s.updateInstance("a", { apiToken: "new" });
+    expect(s.instances[0].legacyV5).toBe(false);
+  });
+
+  it("keeps legacyV5 when the old token is saved again", () => {
+    const s = seed({ apiVersion: "v5" });
+    s.updateInstance("a", { name: "B", apiToken: "t" });
+    expect(s.instances[0].legacyV5).toBe(true);
   });
 });
