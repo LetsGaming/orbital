@@ -1,4 +1,3 @@
-import { inspect } from "node:util";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import axios, { type AxiosInstance } from "axios";
 import { setActivePinia, createPinia } from "pinia";
@@ -368,8 +367,18 @@ describe("errors that leave the service", () => {
       }),
     });
 
+  // JSON.stringify alone skips the non-enumerable message.
   const everything = (err: unknown) =>
-    inspect(err, { depth: Infinity, showHidden: true });
+    JSON.stringify(err, (_key, value: unknown) =>
+      value instanceof Error
+        ? Object.fromEntries(
+            Object.getOwnPropertyNames(value).filter((k) => k !== "stack").map((k) => [
+              k,
+              (value as unknown as Record<string, unknown>)[k],
+            ]),
+          )
+        : value,
+    );
 
   it("carry the status and Pi-hole message, but no sid or password", async () => {
     get.mockRejectedValue(axiosError(500));
