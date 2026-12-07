@@ -302,3 +302,35 @@ describe("instanceStore session cleanup", () => {
     );
   });
 });
+
+// Walks non-enumerable properties too, which JSON.stringify skips.
+const dumpAll = (value: unknown): string =>
+  value && typeof value === "object"
+    ? Object.getOwnPropertyNames(value)
+        .map((k) => `${k}:${dumpAll((value as Record<string, unknown>)[k])}`)
+        .join()
+    : String(value);
+
+describe("login errors", () => {
+  const secret = { ...good, apiToken: "hunter2-secret" };
+
+  it.each([
+    [401, { response: { status: 401, data: {} } }],
+    [undefined, {}],
+  ])("keeps the password out of a failed login (status %s)", async (status, extra) => {
+    const config = { data: JSON.stringify({ password: secret.apiToken }) };
+    post.mockRejectedValue(
+      Object.assign(new Error("Request failed"), { config }, extra),
+    );
+
+    const err = await api.getVersions(secret).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe("Request failed");
+    expect((err as { response?: { status: number } }).response?.status).toBe(
+      status,
+    );
+    const dump = JSON.stringify(err) + dumpAll(err);
+    expect(dump).not.toContain(secret.apiToken);
+  });
+});

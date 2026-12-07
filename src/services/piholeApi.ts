@@ -94,9 +94,19 @@ async function login(instance: PiholeInstance): Promise<string> {
     baseURL: baseURL(instance.url),
     timeout: 10_000,
   });
-  const { data } = await client.post<{
-    session?: { sid?: string };
-  }>("/api/auth", { password: instance.apiToken });
+  const { data } = await client
+    .post<{ session?: { sid?: string } }>("/api/auth", {
+      password: instance.apiToken,
+    })
+    .catch((err: unknown) => {
+      // The AxiosError holds the request body, and with it the password.
+      const status = (err as { response?: { status?: number } })?.response
+        ?.status;
+      throw Object.assign(
+        new Error(errorMessage(err)),
+        status !== undefined && { response: { status } },
+      );
+    });
 
   const sid = data?.session?.sid;
   if (!sid) throw new Error("v6 auth failed — check your Pi-hole web password");
