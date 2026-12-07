@@ -24,6 +24,11 @@ import type { OverTimeData } from "@/types/api";
 
 Chart.register(...registerables);
 
+// A canvas cannot resolve CSS variables, so these repeat the stacks of
+// --font-sans and --font-mono.
+const SANS_FONT = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+const MONO_FONT = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+
 export default defineComponent({
   name: "StatsChart",
 
@@ -134,7 +139,7 @@ export default defineComponent({
             legend: {
               labels: {
                 color: "#94a3b8",
-                font: { family: "DM Sans", size: 12 },
+                font: { family: SANS_FONT, size: 12 },
               },
             },
             tooltip: {
@@ -147,7 +152,7 @@ export default defineComponent({
               ticks: {
                 color: tickColor,
                 maxTicksLimit: 12,
-                font: { family: "Space Mono", size: 10 },
+                font: { family: MONO_FONT, size: 10 },
               },
               grid: { color: gridColor },
             },
@@ -155,7 +160,7 @@ export default defineComponent({
               beginAtZero: true,
               ticks: {
                 color: tickColor,
-                font: { family: "Space Mono", size: 10 },
+                font: { family: MONO_FONT, size: 10 },
               },
               grid: { color: gridColor },
             },

@@ -36,7 +36,7 @@ https://pihole.home.arpa
 
 A change takes effect at once.
 
-Each instance has **Test**, **Edit** and **Remove** buttons. Remove asks first. **Clear All Data** asks first, then removes all instances, ends their sessions and resets the settings.
+Each instance has **Test**, **Edit** and **Remove** buttons. Remove asks first. **Clear All Data** asks first, then removes all instances and any backup of damaged data, ends their sessions and resets the settings.
 
 ## Export and Import
 
@@ -51,5 +51,3 @@ Orbital keeps old v5 entries but flags them. A flagged entry shows as offline, a
 ## Data Storage
 
 Your browser stores instances (with passwords, in plain text) and settings in `localStorage`. Login session IDs are in `sessionStorage`. Passwords go only to the Pi-hole URL that you entered.
-
-The page itself loads its fonts from Google Fonts.
