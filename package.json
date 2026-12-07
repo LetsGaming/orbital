@@ -7,40 +7,41 @@
   "description": "Multi-instance Pi-hole management dashboard",
   "scripts": {
     "dev": "vite",
-    "build": "ionic build",
-    "prod": "ionic build --prod",
+    "build": "vue-tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "typecheck": "vue-tsc --noEmit",
-    "lint": "eslint . --ext .vue,.ts",
-    "lint:fix": "eslint . --ext .vue,.ts --fix"
+    "lint": "eslint .",
+    "lint:fix": "eslint . --fix"
   },
   "dependencies": {
     "@ionic/vue": "^8.8.2",
     "@ionic/vue-router": "^8.8.2",
     "ionicons": "^8.0.13",
-    "vue": "^3.5.31",
+    "vue": "^3.5.42",
     "vue-router": "^5.0.4",
     "pinia": "^3.0.4",
-    "axios": "^1.13.6",
+    "axios": "^1.20.0",
     "chart.js": "^4.5.1",
     "date-fns": "^4.1.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^6.0.5",
-    "@vitest/coverage-v8": "^4.1.2",
+    "@vitest/coverage-v8": "^4.1.12",
     "@vue/test-utils": "^2.4.6",
-    "happy-dom": "^20.8.8",
-    "jsdom": "^29.0.1",
+    "happy-dom": "^21.0.4",
     "typescript": "^6.0.2",
     "vue-tsc": "^3.2.6",
-    "vite": "^8.0.3",
-    "vitest": "^4.1.2",
+    "vite": "^8.1.6",
+    "vitest": "^4.1.12",
     "eslint": "^10.1.0",
-    "@typescript-eslint/eslint-plugin": "^7.0.0",
-    "@typescript-eslint/parser": "^7.0.0",
-    "eslint-plugin-vue": "^10.8.0"
-  }
+    "eslint-plugin-vue": "^10.13.0",
+    "typescript-eslint": "^8.75.0",
+    "@eslint/js": "^10.0.0",
+    "globals": "^17.0.0",
+    "vue-eslint-parser": "^10.4.0"
+  },
+  "packageManager": "pnpm@12.3.4"
 }

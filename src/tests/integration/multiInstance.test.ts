@@ -18,8 +18,7 @@ vi.mock("axios");
 import axios from "axios";
 
 type MockClient = {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  get: ReturnType<typeof vi.fn<any[], any>>;
+  get: ReturnType<typeof vi.fn>;
   interceptors: { request: { use: ReturnType<typeof vi.fn> } };
 };
 
@@ -178,7 +177,7 @@ describe("Workflow: Blocking control", () => {
     await store.refreshAll();
     await store.disableBlocking(store.instances[0].id, 600);
     const disableCall = mockGet.mock.calls.find(
-      ([, cfg]: [unknown, { params?: Record<string, unknown> }]) =>
+      ([, cfg]) =>
         cfg?.params?.disable !== undefined,
     );
     expect(disableCall).toBeDefined();
@@ -277,7 +276,7 @@ describe("Workflow: Gravity update", () => {
       addedAt: "",
     });
     const call = mockGet.mock.calls.find(
-      ([, cfg]: [unknown, { params?: Record<string, unknown> }]) =>
+      ([, cfg]) =>
         "updateGravity" in (cfg?.params ?? {}),
     );
     expect(call).toBeDefined();
