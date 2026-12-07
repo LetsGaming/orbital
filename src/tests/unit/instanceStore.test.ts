@@ -587,9 +587,16 @@ describe("instanceStore legacy v5 instances", () => {
     expect(s.instances[0].legacyV5).toBe(false);
   });
 
-  it("keeps legacyV5 when the old token is saved again", () => {
+  it("clears legacyV5 when the entered password equals the old token", () => {
     const s = seed({ apiVersion: "v5" });
-    s.updateInstance("a", { name: "B", apiToken: "t" });
+    s.updateInstance("a", { apiToken: "t" });
+    expect(s.instances[0].legacyV5).toBe(false);
+  });
+
+  it("keeps legacyV5 when no password is entered", () => {
+    const s = seed({ apiVersion: "v5" });
+    s.updateInstance("a", { name: "B" });
+    s.updateInstance("a", { apiToken: "" });
     expect(s.instances[0].legacyV5).toBe(true);
   });
 });

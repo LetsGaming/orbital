@@ -229,10 +229,8 @@ export const useInstanceStore = defineStore("instance", {
         if (key in updates) (updated as any)[key] = (updates as any)[key]; // eslint-disable-line @typescript-eslint/no-explicit-any
       });
 
-      // Only a different secret counts: re-saving the v5 token must not unlock it.
-      if (updates.apiToken && updates.apiToken !== this.instances[idx].apiToken) {
-        updated.legacyV5 = false;
-      }
+      // The edit form blanks a legacy token, so a non-empty value is user input.
+      if (updates.apiToken) updated.legacyV5 = false;
 
       const next = [...this.instances];
       next[idx] = updated;
@@ -434,6 +432,5 @@ export const useInstanceStore = defineStore("instance", {
         this._pollHandle = null;
       }
     },
-
   },
 });

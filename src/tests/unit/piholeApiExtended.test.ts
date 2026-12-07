@@ -215,14 +215,17 @@ describe("PiholeApiService.getOverTimeData", () => {
 
 describe("PiholeApiService.getTopDomains", () => {
   it("normalises keys to topDomains/topBlocked", async () => {
-    mockCreate({
-      "/api/stats/top_domains": {
-        domains: [{ domain: "g.com", count: 500 }],
-      },
+    const { mockGet } = mockCreate();
+    mockGet.mockImplementation((_url: string, config?: unknown) => {
+      const { blocked } = (config as { params: { blocked: boolean } }).params;
+      const row = blocked
+        ? { domain: "bad.com", count: 100 }
+        : { domain: "g.com", count: 500 };
+      return Promise.resolve({ data: { domains: [row] } });
     });
     const r = await PiholeApiService.getTopDomains(inst, 10);
-    expect(r.topDomains["g.com"]).toBe(500);
-    expect(r.topBlocked["g.com"]).toBe(500);
+    expect(r.topDomains).toEqual({ "g.com": 500 });
+    expect(r.topBlocked).toEqual({ "bad.com": 100 });
   });
 });
 
