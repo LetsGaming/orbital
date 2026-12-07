@@ -11,13 +11,14 @@
  *   statusFilter, searchQuery, isLive, fetchLog(), clearEntries(), toggleLive()
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mount, flushPromises } from "@vue/test-utils";
 import { createPinia, setActivePinia } from "pinia";
 import QueryLogView from "@/views/QueryLogView.vue";
 import { useInstanceStore } from "@/stores/instanceStore";
 import { markRaw } from "vue";
 import PiholeApiService from "@/services/piholeApi";
+import { useAppSettings } from "@/composables/useAppSettings";
 
 vi.mock("@/services/piholeApi", () => ({
   default: {
@@ -391,5 +392,46 @@ describe("QueryLogView paging and stale fetches", () => {
     store.removeInstance(store.instances[0].id);
     await flushPromises();
     expect(w.vm.selectedInstanceId).toBe("all");
+  });
+});
+
+describe("QueryLogView refresh interval setting", () => {
+  afterEach(() => {
+    useAppSettings().reset();
+    vi.useRealTimers();
+  });
+
+  it("refreshes at logRefreshInterval and follows changes", async () => {
+    vi.useFakeTimers();
+    const { settings } = useAppSettings();
+    settings.logRefreshInterval = 10000;
+    const w = createWrapper();
+    useInstanceStore().addInstance({
+      name: "A",
+      url: "http://interval.local",
+      apiToken: "t",
+    });
+    // Wrappers left mounted by earlier tests also poll.
+    const calls = () =>
+      vi
+        .mocked(PiholeApiService.getQueryLog)
+        .mock.calls.filter(([i]) => i.url === "http://interval.local");
+    await flushPromises();
+    vi.mocked(PiholeApiService.getQueryLog).mockClear();
+
+    await vi.advanceTimersByTimeAsync(9999);
+    expect(calls()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls()).toHaveLength(1);
+
+    settings.logRefreshInterval = 3000;
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(calls()).toHaveLength(2);
+
+    w.vm.toggleLive();
+    settings.logRefreshInterval = 5000;
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(calls()).toHaveLength(2);
+    w.unmount();
   });
 });

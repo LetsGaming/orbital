@@ -179,10 +179,10 @@ import { useClipboard } from "@/composables/useClipboard";
 import { useMultiSort } from "@/composables/useMultiSort";
 import type { MultiSort } from "@/composables/useMultiSort";
 import PiholeApiService from "@/services/piholeApi";
+import { useAppSettings } from "@/composables/useAppSettings";
 import type { EnrichedQueryEntry } from "@/types/api";
 
 const PAGE_SIZE = 50;
-const LIVE_INTERVAL_MS = 5_000;
 
 const COLUMN_LABELS: Record<string, string> = {
   timestamp: "Time",
@@ -217,6 +217,8 @@ export default defineComponent({
 
   data() {
     return {
+      settings: useAppSettings().settings,
+
       // ── Filter / toolbar state (reactive scalars — cheap to track) ─────────
       selectedInstanceId: "all" as string,
       statusFilter: "all" as string,
@@ -278,6 +280,9 @@ export default defineComponent({
     },
     sortKey() {
       this.rebuildView();
+    },
+    "settings.logRefreshInterval"() {
+      this.startLive();
     },
   },
 
@@ -456,7 +461,7 @@ export default defineComponent({
       if (this.isLive)
         this.liveHandle = setInterval(
           () => void this.fetchLog(),
-          LIVE_INTERVAL_MS,
+          this.settings.logRefreshInterval,
         );
     },
 

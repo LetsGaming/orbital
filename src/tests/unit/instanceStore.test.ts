@@ -25,6 +25,8 @@ vi.mock("@/services/piholeApi", () => ({
 }));
 
 import PiholeApiService from "@/services/piholeApi";
+import { useAppSettings } from "@/composables/useAppSettings";
+import { nextTick } from "vue";
 
 const VALID_SUMMARY: PiholeSummary = {
   status: "enabled",
@@ -527,6 +529,65 @@ describe("instanceStore polling", () => {
     store._startPolling();
     expect(store._pollHandle).toBeTruthy();
     store._stopPolling();
+  });
+});
+
+describe("instanceStore poll interval setting", () => {
+  afterEach(() => useAppSettings().reset());
+
+  it("polls at pollInterval and restarts when it changes", async () => {
+    const { settings } = useAppSettings();
+    settings.pollInterval = 60_000;
+    const store = useInstanceStore();
+    store.addInstance(cfg());
+    await store.refreshAll();
+    vi.mocked(PiholeApiService.getSummary).mockClear();
+    store._startPolling();
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(PiholeApiService.getSummary).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(PiholeApiService.getSummary).toHaveBeenCalledTimes(1);
+
+    settings.pollInterval = 15_000;
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(PiholeApiService.getSummary).toHaveBeenCalledTimes(2);
+
+    store._stopPolling();
+    settings.pollInterval = 30_000;
+    await nextTick();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(PiholeApiService.getSummary).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("instanceStore corrupt storage", () => {
+  const good = { id: "a", name: "A", url: "http://a", apiToken: "t" };
+
+  it.each(["null", "7", '{"instances":"x"}', '{"instances":{}}'])(
+    "loads nothing from %s",
+    (raw) => {
+      localStorage.setItem("orbital_instances", raw);
+      const store = useInstanceStore();
+      expect(() => store._loadFromStorage()).not.toThrow();
+      expect(store.instances).toEqual([]);
+      expect(store.activeInstanceId).toBeNull();
+    },
+  );
+
+  it("drops malformed entries and keeps the good ones", () => {
+    localStorage.setItem(
+      "orbital_instances",
+      JSON.stringify({
+        instances: [null, {}, { ...good, id: "b", name: 5 }, good],
+        activeInstanceId: "b",
+      }),
+    );
+    const store = useInstanceStore();
+    store._loadFromStorage();
+    expect(store.instances.map((i) => i.id)).toEqual(["a"]);
+    expect(store.activeInstanceId).toBe("a");
   });
 });
 

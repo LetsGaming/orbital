@@ -49,6 +49,7 @@ import {
   IonIcon,
 } from "@ionic/vue";
 import { shieldOutline } from "ionicons/icons";
+import { useAppSettings } from "@/composables/useAppSettings";
 
 export default defineComponent({
   name: "DisableBlockingModal",
@@ -71,10 +72,18 @@ export default defineComponent({
   emits: ["close", "confirm"],
 
   data() {
+    const { settings } = useAppSettings();
     return {
-      duration: 0,
+      settings,
+      duration: settings.defaultDisableDuration,
       shieldOutline,
     };
+  },
+
+  watch: {
+    isOpen(open: boolean) {
+      if (open) this.duration = this.settings.defaultDisableDuration;
+    },
   },
 
   methods: {

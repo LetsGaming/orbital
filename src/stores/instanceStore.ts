@@ -4,7 +4,7 @@
  * Key design decisions:
  *
  * 1. SINGLE POLLING OWNER
- *    The store owns the 30 s poll loop exclusively. Views must not start or
+ *    The store owns the poll loop exclusively. Views must not start or
  *    stop it.
  *
  * 2. DEDUPLICATED REFRESHES
@@ -27,6 +27,8 @@
  */
 
 import { defineStore } from "pinia";
+import { watch, type WatchStopHandle } from "vue";
+import { useAppSettings } from "@/composables/useAppSettings";
 import PiholeApiService from "@/services/piholeApi";
 import {
   LEGACY_V5_MESSAGE,
@@ -38,7 +40,6 @@ import {
 import type { PiholeSummary } from "@/types/api";
 
 const STORAGE_KEY = "orbital_instances";
-const POLL_INTERVAL_MS = 30_000;
 const OFFLINE_THRESHOLD = 2;
 
 export interface BulkBlockingResult {
@@ -75,6 +76,14 @@ interface PersistedState {
   activeInstanceId: string | null;
 }
 
+function isStoredInstance(value: unknown): value is PiholeInstance {
+  if (typeof value !== "object" || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return ["id", "name", "url", "apiToken"].every(
+    (key) => typeof record[key] === "string",
+  );
+}
+
 interface InstanceStoreState {
   instances: PiholeInstance[];
   activeInstanceId: string | null;
@@ -87,6 +96,7 @@ interface InstanceStoreState {
   /** >0 while a getSummary request is in-flight for this instance. */
   _refreshInFlight: Record<string, number>;
   _pollHandle: ReturnType<typeof setInterval> | null;
+  _pollWatch: WatchStopHandle | null;
   _booted: boolean;
 }
 
@@ -101,6 +111,7 @@ export const useInstanceStore = defineStore("instance", {
     _blockingInFlight: {},
     _refreshInFlight: {},
     _pollHandle: null,
+    _pollWatch: null,
     _booted: false,
   }),
 
@@ -165,7 +176,10 @@ export const useInstanceStore = defineStore("instance", {
         const raw = localStorage.getItem(STORAGE_KEY);
         if (!raw) return;
         const parsed = JSON.parse(raw) as PersistedState;
-        this.instances = (parsed.instances ?? []).map((stored) => {
+        const records = Array.isArray(parsed?.instances)
+          ? parsed.instances.filter(isStoredInstance)
+          : [];
+        this.instances = records.map((stored) => {
           const { apiVersion, ...instance } = stored as PiholeInstance & {
             apiVersion?: string;
           };
@@ -453,13 +467,23 @@ export const useInstanceStore = defineStore("instance", {
 
     _startPolling(): void {
       if (this._pollHandle !== null) return;
+      const { settings } = useAppSettings();
       this._pollHandle = setInterval(
         () => void this.refreshAll(),
-        POLL_INTERVAL_MS,
+        settings.pollInterval,
+      );
+      this._pollWatch = watch(
+        () => settings.pollInterval,
+        () => {
+          this._stopPolling();
+          this._startPolling();
+        },
       );
     },
 
     _stopPolling(): void {
+      this._pollWatch?.();
+      this._pollWatch = null;
       if (this._pollHandle !== null) {
         clearInterval(this._pollHandle);
         this._pollHandle = null;
