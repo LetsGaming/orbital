@@ -30,8 +30,8 @@ export interface SyncOptions {
   /** Which data categories to sync */
   categories: SyncCategory[];
   /**
-   * merge     = add and update, never remove (default)
-   * overwrite = also remove target entries that are not on the source
+   * merge     = only add entries missing on the target (default)
+   * overwrite = also update differing entries and remove extra ones
    */
   mode: SyncMode;
 }
@@ -96,6 +96,8 @@ const LABELS: Record<SyncCategory, string> = {
 };
 
 interface CategoryApi {
+  /** DNS names ignore case; regexes and URL paths do not. */
+  ignoreCase?: boolean;
   read(i: PiholeInstance): Promise<SyncItem[]>;
   add(i: PiholeInstance, item: SyncItem): Promise<void>;
   update(i: PiholeInstance, item: SyncItem): Promise<void>;
@@ -117,6 +119,7 @@ const adlistApi: CategoryApi = {
 };
 
 const domainApi = (type: DomainListType): CategoryApi => ({
+  ignoreCase: type === "black" || type === "white",
   read: async (i) =>
     (await PiholeApiService.getList(i, type)).map((d) => ({
       key: d.domain,
@@ -132,6 +135,7 @@ const domainApi = (type: DomainListType): CategoryApi => ({
 });
 
 const localDnsApi: CategoryApi = {
+  ignoreCase: true,
   read: async (i) =>
     (await PiholeApiService.getLocalDns(i)).map((raw) => ({
       key: raw.trim().split(/\s+/).join(" "),
@@ -187,19 +191,30 @@ function diff(
   if ("error" in source) return { ...change, error: source.error };
   if ("error" in target) return { ...change, error: target.error };
 
-  const wanted = new Map(source.items.map((item) => [item.key, item]));
-  const existing = new Map(target.items.map((item) => [item.key, item]));
+  const { ignoreCase } = CATEGORY_API[category];
+  const identity = ({ key }: SyncItem) =>
+    ignoreCase ? key.toLowerCase() : key;
+  const wanted = new Map(source.items.map((item) => [identity(item), item]));
+  const existing = new Map(target.items.map((item) => [identity(item), item]));
   change.emptySource = wanted.size === 0;
 
-  for (const { key, enabled, comment } of wanted.values()) {
-    const current = existing.get(key);
+  for (const [id, { key, enabled, comment }] of wanted) {
+    const current = existing.get(id);
     if (!current) change.add.push({ key, enabled, comment });
-    else if (current.enabled !== enabled || current.comment !== comment)
-      change.update.push({ key, enabled, comment, groups: current.groups });
+    else if (
+      mode === "overwrite" &&
+      (current.enabled !== enabled || current.comment !== comment)
+    )
+      change.update.push({
+        key: current.key,
+        enabled,
+        comment,
+        groups: current.groups,
+      });
     else change.unchanged++;
   }
   if (mode === "overwrite")
-    change.remove = target.items.filter((item) => !wanted.has(item.key));
+    change.remove = target.items.filter((item) => !wanted.has(identity(item)));
   return change;
 }
 

@@ -229,6 +229,13 @@ function expectWritten(data: unknown, fallback: string): void {
     throw new Error(processed.errors[0]?.error ?? fallback);
 }
 
+// A proxy can answer any request with a 200 page, so only the status that FTL
+// sends counts as done.
+function expectStatus(res: { status: number }, status: number): void {
+  if (res.status !== status)
+    throw new Error(`Unexpected response from Pi-hole (HTTP ${res.status})`);
+}
+
 function dnsHostPath(line: string): string {
   return `/api/config/dns/hosts/${encodeURIComponent(line)}`;
 }
@@ -548,9 +555,11 @@ const PiholeApiService = {
 
   async removeAdlist(instance: PiholeInstance, url: string): Promise<void> {
     return v6Call(instance, async (client) => {
-      await client.delete(`/api/lists/${encodeURIComponent(url)}`, {
-        params: { type: "block" },
-      });
+      const res = await client.delete(
+        `/api/lists/${encodeURIComponent(url)}`,
+        { params: { type: "block" } },
+      );
+      expectStatus(res, 204);
     });
   },
 
@@ -642,9 +651,10 @@ const PiholeApiService = {
   ): Promise<void> {
     const { type, kind } = PiholeApiService._v6ListType(listType);
     return v6Call(instance, async (client) => {
-      await client.delete(
+      const res = await client.delete(
         `/api/domains/${type}/${kind}/${encodeURIComponent(domain)}`,
       );
+      expectStatus(res, 204);
     });
   },
 
@@ -665,13 +675,13 @@ const PiholeApiService = {
 
   async addLocalDns(instance: PiholeInstance, line: string): Promise<void> {
     return v6Call(instance, async (client) => {
-      await client.put(dnsHostPath(line));
+      expectStatus(await client.put(dnsHostPath(line)), 201);
     });
   },
 
   async removeLocalDns(instance: PiholeInstance, line: string): Promise<void> {
     return v6Call(instance, async (client) => {
-      await client.delete(dnsHostPath(line));
+      expectStatus(await client.delete(dnsHostPath(line)), 204);
     });
   },
 

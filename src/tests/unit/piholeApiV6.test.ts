@@ -34,7 +34,7 @@ beforeEach(() => {
   sessionStorage.clear();
   get.mockReset();
   post.mockReset().mockResolvedValue({ data: { session: { sid: "s" } } });
-  del.mockReset().mockResolvedValue({ data: {} });
+  del.mockReset().mockResolvedValue({ data: {}, status: 204 });
   vi.mocked(axios.create).mockReturnValue({
     get,
     post,

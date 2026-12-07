@@ -43,7 +43,7 @@ function mockCreate(
   const mockPost = vi.fn((url: string, ..._rest: unknown[]) =>
     Promise.resolve({ data: url === "/api/auth" ? AUTH : postResponse }),
   );
-  const mockDelete = vi.fn().mockResolvedValue({ data: {} });
+  const mockDelete = vi.fn().mockResolvedValue({ data: {}, status: 204 });
   vi.mocked(axios.create).mockReturnValue({
     get: mockGet,
     post: mockPost,
