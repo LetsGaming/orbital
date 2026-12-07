@@ -219,19 +219,33 @@
               <div v-if="change.error" class="text-danger text-sm">
                 {{ change.error }}
               </div>
-              <details v-if="change.add.length">
-                <summary class="text-xs">Add</summary>
+              <details
+                v-if="change.add.length"
+                :open="disabledCount(change.add) > 0"
+              >
+                <summary class="text-xs">
+                  Add{{ disabledNote(change.add) }}
+                </summary>
                 <ul class="preview-names">
-                  <li v-for="entry in change.add" :key="entry.key">
-                    {{ entry.key }}
+                  <li v-for="entry in disabledFirst(change.add)" :key="entry.key">
+                    {{ entry.key }}{{ entry.enabled ? "" : " (disabled)" }}
                   </li>
                 </ul>
               </details>
-              <details v-if="change.update.length">
-                <summary class="text-xs">Update</summary>
+              <details
+                v-if="change.update.length"
+                :open="disabledCount(change.update) > 0"
+              >
+                <summary class="text-xs">
+                  Update{{ disabledNote(change.update) }}
+                </summary>
                 <ul class="preview-names">
-                  <li v-for="entry in change.update" :key="entry.key">
+                  <li
+                    v-for="entry in disabledFirst(change.update)"
+                    :key="entry.key"
+                  >
                     {{ entry.key }}
+                    {{ entry.enabled ? "(enabled)" : "(disabled)" }}
                   </li>
                 </ul>
               </details>
@@ -246,15 +260,15 @@
             </div>
           </div>
 
-          <label v-if="needsAcknowledgement" class="overwrite-warning">
+          <label v-if="emptiedLists.length" class="overwrite-warning">
             <input
               v-model="acknowledged"
               type="checkbox"
               data-testid="ack-empty"
             />
             <span>
-              The source has an empty list. I want to delete every entry of that
-              list on the target.
+              The source has an empty list. I want to delete every entry of:
+              <strong>{{ emptiedLists.join(", ") }}</strong>
             </span>
           </label>
 
@@ -348,6 +362,7 @@ import EmptyState from "@/components/ui/EmptyState.vue";
 import { planSync, applySync } from "@/services/syncService";
 import type {
   SyncCategory,
+  SyncItem,
   SyncMode,
   SyncResult,
   SyncStep,
@@ -407,6 +422,25 @@ interface Preview {
   plans: TargetPlan[];
   /** Source and targets as they were when the plan was read */
   connections: Connection[];
+}
+
+/** Equal for two plans that write the same things, whatever the read order */
+function fingerprint(plans: TargetPlan[]): string {
+  const entries = (items: SyncItem[]) =>
+    items.map((item) => JSON.stringify(item)).sort();
+  return JSON.stringify(
+    plans.map(({ targetId, changes }) => [
+      targetId,
+      changes.map((c) => [
+        c.category,
+        entries(c.add),
+        entries(c.update),
+        entries(c.remove),
+        c.emptySource,
+        c.error,
+      ]),
+    ]),
+  );
 }
 
 export default defineComponent({
@@ -497,33 +531,67 @@ export default defineComponent({
       );
     },
 
-    needsAcknowledgement(): boolean {
-      return this.plannedChanges.some(
-        (c) => c.emptySource && c.remove.length > 0,
+    emptiedLists(): string[] {
+      return (this.preview?.plans ?? []).flatMap((plan) =>
+        plan.changes
+          .filter((c) => c.emptySource && c.remove.length > 0)
+          .map((c) => `${plan.targetName}: ${this.categoryLabel(c.category)}`),
       );
+    },
+
+    instanceIds(): string {
+      return this.instanceStore.instances.map((i) => i.id).join();
     },
 
     canApply(): boolean {
       return (
         this.hasWrites &&
         !this.isSyncing &&
-        (!this.needsAcknowledgement || this.acknowledged)
+        (this.emptiedLists.length === 0 || this.acknowledged)
       );
     },
   },
 
   watch: {
+    instanceIds(): void {
+      const exists = (id: string) =>
+        this.instanceStore.instances.some((i) => i.id === id);
+      if (this.sourceId && !exists(this.sourceId)) this.sourceId = null;
+      const kept = [...this.targetIds].filter(exists);
+      if (kept.length !== this.targetIds.size) this.targetIds = new Set(kept);
+    },
     selectionKey: {
       // Sync flush, so a plan that resolves right after a change is stale.
       flush: "sync",
       handler(): void {
-        this.selectionVersion++;
-        this.preview = null;
+        this.discardPreview();
       },
     },
   },
 
+  ionViewWillLeave() {
+    this.discardPreview();
+  },
+
   methods: {
+    discardPreview(): void {
+      this.selectionVersion++;
+      this.preview = null;
+    },
+
+    disabledCount(items: SyncItem[]): number {
+      return items.filter((i) => !i.enabled).length;
+    },
+
+    disabledNote(items: SyncItem[]): string {
+      const count = this.disabledCount(items);
+      return count ? ` (${count} disabled)` : "";
+    },
+
+    disabledFirst(items: SyncItem[]): SyncItem[] {
+      return [...items].sort((a, b) => Number(a.enabled) - Number(b.enabled));
+    },
+
     selectSource(id: string): void {
       this.sourceId = id;
       // Remove from targets if it was selected there
@@ -549,6 +617,36 @@ export default defineComponent({
       return ALL_CATEGORIES.find((c) => c.key === key)!.label;
     },
 
+    /** The planned instances, or null if one was edited or removed since */
+    unchangedInstances(connections: Connection[]): PiholeInstance[] | null {
+      const found = connections.flatMap((planned) =>
+        this.instanceStore.instances.filter(
+          (i) =>
+            i.id === planned.id &&
+            i.url === planned.url &&
+            i.apiToken === planned.apiToken,
+        ),
+      );
+      return found.length === connections.length ? found : null;
+    },
+
+    readPlan(
+      source: PiholeInstance,
+      targets: PiholeInstance[],
+    ): Promise<TargetPlan[]> {
+      return planSync({
+        source,
+        targets,
+        categories: [...this.selectedCategories],
+        mode: this.syncMode,
+      });
+    },
+
+    showPreview(plans: TargetPlan[], connections: Connection[]): void {
+      this.acknowledged = false;
+      this.preview = { plans, connections };
+    },
+
     async previewChanges(): Promise<void> {
       if (!this.canSync || this.isPlanning) return;
 
@@ -569,19 +667,16 @@ export default defineComponent({
       this.syncResults = [];
 
       try {
-        const plans = await planSync({
-          source,
-          targets,
-          categories: [...this.selectedCategories],
-          mode: this.syncMode,
-        });
-        if (version !== this.selectionVersion) return;
-        this.acknowledged = false;
-        this.preview = { plans, connections };
+        const plans = await this.readPlan(source, targets);
+        if (version === this.selectionVersion) {
+          this.showPreview(plans, connections);
+        }
       } catch (err) {
-        this.notifications.error(
-          `Preview failed: ${(err as Error)?.message ?? "Unknown error"}`,
-        );
+        if (version === this.selectionVersion) {
+          this.notifications.error(
+            `Preview failed: ${(err as Error)?.message ?? "Unknown error"}`,
+          );
+        }
       } finally {
         this.isPlanning = false;
       }
@@ -593,25 +688,38 @@ export default defineComponent({
       const { plans, connections } = this.preview;
       // A plan is applied at most once.
       this.preview = null;
+      const version = this.selectionVersion;
+      const edited =
+        "Nothing was changed: an instance was edited or removed after the preview. Preview again.";
 
-      const current = connections.map((planned) =>
-        this.instanceStore.instances.find(
-          (i) =>
-            i.id === planned.id &&
-            i.url === planned.url &&
-            i.apiToken === planned.apiToken,
-        ),
-      );
-      if (!current.every((i) => i !== undefined)) {
-        this.notifications.warning(
-          "Nothing was changed: an instance was edited or removed after the preview. Preview again.",
-        );
+      const before = this.unchangedInstances(connections);
+      if (!before) {
+        this.notifications.warning(edited);
         return;
       }
-      const targets = current.slice(1);
 
       this.isSyncing = true;
       try {
+        const [source, ...planned] = before;
+        const fresh = await this.readPlan(source, planned);
+        if (version !== this.selectionVersion) {
+          this.notifications.warning("Nothing was changed. Preview again.");
+          return;
+        }
+        const current = this.unchangedInstances(connections);
+        if (!current) {
+          this.notifications.warning(edited);
+          return;
+        }
+        if (fingerprint(fresh) !== fingerprint(plans)) {
+          this.showPreview(fresh, connections);
+          this.notifications.warning(
+            "Nothing was changed: the lists changed after the preview. Check the new preview.",
+          );
+          return;
+        }
+
+        const targets = current.slice(1);
         const results = await applySync(plans, targets, (progress) => {
           this.syncResults = progress;
         });

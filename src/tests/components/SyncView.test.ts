@@ -59,6 +59,13 @@ function button(wrapper: VueWrapper, text: string) {
 const applyButton = (wrapper: VueWrapper) =>
   wrapper.find('[data-testid="apply"]');
 
+const toastTypes = () => useNotificationStore().toasts.map((t) => t.type);
+
+const leave = (wrapper: VueWrapper) =>
+  (
+    wrapper.vm.$options as { ionViewWillLeave(this: unknown): void }
+  ).ionViewWillLeave.call(wrapper.vm);
+
 async function setup() {
   const pinia = createPinia();
   setActivePinia(pinia);
@@ -210,23 +217,193 @@ describe("SyncView", () => {
     ["source password", "a", { apiToken: "new" }],
     ["target url", "b", { url: "http://other.invalid" }],
     ["target password", "b", { apiToken: "new" }],
-    ["source removal", "a", null],
-    ["target removal", "b", null],
   ])("refuses to apply after a %s change", async (_name, id, updates) => {
     const { wrapper, store } = await setup();
     await preview(wrapper);
 
-    if (updates) store.updateInstance(id, updates);
-    else store.removeInstance(id);
+    store.updateInstance(id, updates);
     await flushPromises();
     await applyButton(wrapper).trigger("click");
     await flushPromises();
 
     expect(applySync).not.toHaveBeenCalled();
     expect(applyButton(wrapper).exists()).toBe(false);
-    expect(useNotificationStore().toasts.map((t) => t.type)).toContain(
-      "warning",
+    expect(toastTypes()).toContain("warning");
+  });
+
+  it.each([
+    ["source", "a"],
+    ["target", "b"],
+  ])("drops a removed %s from the selection", async (_name, id) => {
+    const { wrapper, store } = await setup();
+    await preview(wrapper);
+
+    store.removeInstance(id);
+    await flushPromises();
+
+    const vm = wrapper.vm as unknown as {
+      sourceId: string | null;
+      targetIds: Set<string>;
+    };
+    expect([vm.sourceId, ...vm.targetIds]).not.toContain(id);
+    expect(applyButton(wrapper).exists()).toBe(false);
+    expect(
+      button(wrapper, "Preview changes")!.attributes("disabled"),
+    ).toBeDefined();
+  });
+
+  it("applies nothing and shows the new plan when the lists changed", async () => {
+    vi.mocked(planSync)
+      .mockResolvedValueOnce(plan({ ...removal, add: [], emptySource: true }))
+      .mockResolvedValue(
+        plan({
+          remove: [item("gone.example"), item("new.example")],
+          add: [],
+          emptySource: true,
+        }),
+      );
+    const { wrapper } = await setup();
+    await overwrite(wrapper);
+    await preview(wrapper);
+    await wrapper.find('[data-testid="ack-empty"]').setValue(true);
+
+    await applyButton(wrapper).trigger("click");
+    await flushPromises();
+
+    expect(planSync).toHaveBeenCalledTimes(2);
+    expect(applySync).not.toHaveBeenCalled();
+    expect(wrapper.find(".preview-remove").text()).toContain("new.example");
+    expect(applyButton(wrapper).attributes("disabled")).toBeDefined();
+    expect(toastTypes()).toContain("warning");
+  });
+
+  it.each([
+    ["adds", { add: [item("added.example"), item("more.example")] }],
+    ["updates", { update: [item("x.example")] }],
+    ["errors", { add: [], error: "Failed to read from target: boom" }],
+    ["entry states", { add: [{ ...item("added.example"), enabled: false }] }],
+  ])("does not apply when the %s differ", async (_name, change) => {
+    vi.mocked(planSync)
+      .mockResolvedValueOnce(plan())
+      .mockResolvedValue(plan(change));
+    const { wrapper } = await setup();
+    await preview(wrapper);
+
+    await applyButton(wrapper).trigger("click");
+    await flushPromises();
+
+    expect(applySync).not.toHaveBeenCalled();
+  });
+
+  it("applies when only the order of the entries differs", async () => {
+    const entries = [item("one.example"), item("two.example")];
+    vi.mocked(planSync)
+      .mockResolvedValueOnce(plan({ add: entries }))
+      .mockResolvedValue(plan({ add: [...entries].reverse() }));
+    const { wrapper } = await setup();
+    await preview(wrapper);
+
+    await applyButton(wrapper).trigger("click");
+    await flushPromises();
+
+    expect(applySync).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies nothing when the view is left during the re-check", async () => {
+    const { wrapper } = await setup();
+    await preview(wrapper);
+    let resolve!: (plans: TargetPlan[]) => void;
+    vi.mocked(planSync).mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
     );
+
+    await applyButton(wrapper).trigger("click");
+    leave(wrapper);
+    resolve(plan());
+    await flushPromises();
+
+    expect(applySync).not.toHaveBeenCalled();
+    expect(applyButton(wrapper).exists()).toBe(false);
+  });
+
+  it("discards the plan when the view is left", async () => {
+    const { wrapper } = await setup();
+    await preview(wrapper);
+
+    leave(wrapper);
+    await flushPromises();
+
+    expect(applyButton(wrapper).exists()).toBe(false);
+  });
+
+  it("reports no failure for an outdated selection", async () => {
+    let reject!: (err: Error) => void;
+    vi.mocked(planSync).mockReturnValue(
+      new Promise((_r, r) => {
+        reject = r;
+      }),
+    );
+    const { wrapper } = await setup();
+    await preview(wrapper);
+
+    await overwrite(wrapper);
+    reject(new Error("boom"));
+    await flushPromises();
+
+    expect(toastTypes()).not.toContain("error");
+  });
+
+  it("shows which entries will be disabled or enabled", async () => {
+    vi.mocked(planSync).mockResolvedValue(
+      plan({
+        add: [item("on.example"), { ...item("off.example"), enabled: false }],
+        update: [
+          item("back.example"),
+          { ...item("stop.example"), enabled: false },
+        ],
+      }),
+    );
+    const { wrapper } = await setup();
+    await preview(wrapper);
+
+    const rows = wrapper.findAll(".preview-names li").map((li) => li.text());
+    expect(rows).toEqual([
+      "off.example (disabled)",
+      "on.example",
+      "stop.example (disabled)",
+      "back.example (enabled)",
+    ]);
+    for (const details of wrapper.findAll("details")) {
+      expect(details.attributes("open")).toBeDefined();
+      expect(details.find("summary").text()).toContain("1 disabled");
+    }
+  });
+
+  it("names the lists that will be emptied", async () => {
+    vi.mocked(planSync).mockResolvedValue(
+      plan({ ...removal, add: [], emptySource: true }),
+    );
+    const { wrapper } = await setup();
+    await preview(wrapper);
+
+    expect(wrapper.find(".overwrite-warning").text()).toContain(
+      "Pi b: Exact blocklist",
+    );
+  });
+
+  it("resets the acknowledgement on a new preview", async () => {
+    vi.mocked(planSync).mockResolvedValue(
+      plan({ ...removal, add: [], emptySource: true }),
+    );
+    const { wrapper } = await setup();
+    await preview(wrapper);
+    await wrapper.find('[data-testid="ack-empty"]').setValue(true);
+
+    await preview(wrapper);
+
+    expect(applyButton(wrapper).attributes("disabled")).toBeDefined();
   });
 
   it("describes each mode truthfully", async () => {
